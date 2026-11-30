@@ -13,18 +13,18 @@ This is a plan, not a promise. Each month has a "done when" line. Whatever slips
 
 ---
 
-## Where things stand (reviewed 2026-11-06)
+## Where things stand (reviewed 2026-11-30)
 
 October went faster than planned: most of Months 1–4 is already built. Every item in this file carries one of these marks:
 
 | Mark | Meaning |
 | --- | --- |
-| 🚀 | **Live:** in a published release (newest: 0.2.0, 2026-11-03), so people who download Honeycomb have it |
+| 🚀 | **Live:** in a published release (newest: 0.3.0, 2026-11-30), so people who download Honeycomb have it |
 | 🔧 | **On dev:** done and pushed to `dev`, waiting for the next release (listed under "Unreleased" in `CHANGELOG.md`) |
 | 🟡 | Partly done, or done but not tested yet (the note says which, and whether it's live) |
 | (none) | Not started |
 
-To check yourself: `git log --oneline v0.2.0..origin/dev` lists what's on dev but not released, and `git log --oneline origin/dev..dev` lists local commits that aren't pushed yet.
+To check yourself: `git log --oneline v0.3.0..origin/dev` lists what's on dev but not released, and `git log --oneline origin/dev..dev` lists local commits that aren't pushed yet.
 
 **Next up (picked 2026-10-31; 1 and 2 shipped in 0.2.0, the rest is aimed at 0.3)**
 
@@ -32,11 +32,11 @@ These come first, ahead of the month order below:
 
 1. 🚀 **Remember unreadable files (#6, #2).** *Live in 0.2.0.* What's left for #2: look at Settings → Library → Unreadable files on the Windows library to see why those 64 files fail.
 2. 🚀 **Show the loved flag.** *Live in 0.2.0.* Hearts in the track list, the track menu and Now Playing. Next step: loves sync with Last.fm (Month 2).
-3. 🔧 **Linux on release tags.** *Done on dev:* release tags now build the Linux packages too. The distro test was the AppImage's self-test on Debian 13 (debsrv, under xvfb): the UI loaded in WebKitGTK, scanning worked and all 5 formats decoded. Still open: scrolling feel and real audio on a Linux desktop.
-4. 🔧 **ReplayGain.** *On dev; no pre-amp for untagged files yet.* Read track and album gain and peak tags, apply them in Kaseki's gain stage (switching exactly at the gapless marker), with a setting (Off / Track / Album), clipping prevention from the peak, and a line in the signal path view.
-5. 🔧 **Watch library folders.** *On dev.* Use the `notify` crate to start the quick rescan a moment after files change, so new music lands in the Inbox without "Rescan now". If a scan is already running, run another one when it finishes.
-6. 🔧 **Album art grid view.** *On dev, as part of Listening mode:* a second interface made for playing music (album cover grid, artists, playlists, songs, album pages, a big Now Playing view), next to the current one, now called Advanced mode. Still open: cached cover thumbnails, so the grid loads small images instead of full-size covers.
-7. 🔧 **Listening mode.** *On dev, started 2026-11-15.* A second, simpler interface built around album art, Now Playing and lyrics. Today's interface becomes Advanced mode, a switch moves between them, and Sync works in both.
+3. 🚀 **Linux on release tags.** *Since 0.3.0:* release tags now build the Linux packages too. The distro test was the AppImage's self-test on Debian 13 (debsrv, under xvfb): the UI loaded in WebKitGTK, scanning worked and all 5 formats decoded. Still open: scrolling feel and real audio on a Linux desktop.
+4. 🚀 **ReplayGain.** *Since 0.3.0; no pre-amp for untagged files yet.* Read track and album gain and peak tags, apply them in Kaseki's gain stage (switching exactly at the gapless marker), with a setting (Off / Track / Album), clipping prevention from the peak, and a line in the signal path view.
+5. 🚀 **Watch library folders.** *Since 0.3.0.* Use the `notify` crate to start the quick rescan a moment after files change, so new music lands in the Inbox without "Rescan now". If a scan is already running, run another one when it finishes.
+6. 🚀 **Album art grid view.** *Since 0.3.0, as part of Listening mode:* a second interface made for playing music (album cover grid, artists, playlists, songs, album pages, a big Now Playing view), next to the current one, now called Advanced mode. Still open: cached cover thumbnails, so the grid loads small images instead of full-size covers.
+7. 🚀 **Listening mode.** *Since 0.3.0.* A second, simpler interface built around album art, Now Playing and lyrics. Today's interface becomes Advanced mode, a switch moves between them, and Sync works in both.
 
 ## October 2026: done ahead of plan
 
@@ -66,17 +66,17 @@ Everything finished so far, including items that were planned for later months a
 - 🚀 Multi-pick and right-click in the column browser.
 - 🚀 Listening history (what played, when, and how it ended), off until the user turns it on. The groundwork for sound-based playlists.
 - 🚀 Setup screen for new users (and once for existing ones), smoother motion, clickable artist and album names, Shuffle in the track menu.
-- Multi-device plan over OpenSubsonic (`docs/ARCHITECTURE.md`): approved. The desktop as a client of servers is built (🔧 on dev, see November); the rest is still a document. The phone page (honeycomb.n1ji.dev/mobile) now describes it: the phone works on its own, with the desktop or with a music server.
+- Multi-device plan over OpenSubsonic (`docs/ARCHITECTURE.md`): approved. The desktop as a client of servers is built (🚀 since 0.3.0, see November); the rest is still a document. The phone page (honeycomb.n1ji.dev/mobile) now describes it: the phone works on its own, with the desktop or with a music server.
 
 ## Month 1 (November): ship something people can install
 
-- 🔧 **Decide:** public repo (since 2026-10-22) and keeping the name are decided. When to buy the Apple Developer account moved to Later.
+- 🚀 **Decide:** public repo (since 2026-10-22) and keeping the name are decided. When to buy the Apple Developer account moved to Later.
 - 🚀 Change the app identifier to `dev.n1ji.honeycomb` and move the existing library database across automatically.
-- 🔧 Linux: AppImage, .deb and .rpm are live in 0.2.0, release tags build them on their own, and the self-test passed on Debian 13. Trying it on a Linux desktop moved to Later.
+- 🚀 Linux: AppImage, .deb and .rpm are live in 0.2.0, release tags build them on their own, and the self-test passed on Debian 13. Trying it on a Linux desktop moved to Later.
 - 🚀 Built-in auto-updater (Tauri updater with a signing key), live in 0.2.0. The first real test is updating 0.2.0 to the next release.
 - 🚀 A download page (honeycomb.n1ji.dev).
 - 🚀 Performance baseline: 100k-track library, see `docs/perf-baseline.md` (startup 0.95 s, search ~65 ms, sort ~70 ms).
-- 🔧 Fix: removing the playing track stops playback (#4), and audio dies when headphones are unplugged (#5). Fixed in code (live since 0.1.1); the listening test moved to Later.
+- 🚀 Fix: removing the playing track stops playback (#4), and audio dies when headphones are unplugged (#5). Fixed in code (live since 0.1.1); the listening test moved to Later.
 
 **Done in November** (including items moved up from later months):
 
@@ -85,13 +85,13 @@ Everything finished so far, including items that were planned for later months a
 - 🚀 Unreadable files are remembered with the reason and skipped until they change; Settings → Library lists them (#6, was Month 5).
 - 🚀 Drag to reorder playlists and the queue; the playing song keeps playing. Dragging onto sidebar playlists works on Mac now too (was Month 6).
 - 🚀 Sync artists and albums to a device, not just playlists; later syncs pick up their new albums too (not on the plan, added along the way).
-- 🔧 Music servers: Navidrome and other OpenSubsonic servers as a library source, streaming through Kaseki (gapless), Keep album offline, plays, hearts, ratings and playlists going back to the server, a Stream from servers quality setting, client certificates (.p12) for servers behind Cloudflare Access and similar, hiding a library (any music folder or server) from view, a reminder when adding a server with scrobbling on to let only one of them scrobble, and server songs syncing to devices and folders without keeping them offline first, with sync folders kept up to date after each server sync (was Later, part of the multi-device plan).
-- 🔧 Folders that can't be reached during a scan (an unplugged drive, a sleeping network share) keep their songs, with their stats and playlist spots, instead of being dropped (not on the plan; known issues now listed in `docs/known-issues.md`).
-- 🔧 Plugins run in their own sandbox (plugin API 2): each one gets only what Honeycomb gives it, and bundled scrobbling works as before. Plugin authors: see `docs/plugins.md` for the small API 2 update. Checked on macOS; Windows and Linux still to try.
-- 🔧 Listening mode: a second interface for playing music (album cover grid, artists, playlists, songs, album pages, a big Now Playing view); the old one is now Advanced mode. Covers the album art grid (was Month 5). On dev.
-- 🔧 Library folders are watched: new and changed files are picked up on their own, no "Rescan now" needed (was Month 5).
-- 🔧 Library health: finds split albums, gaps in track numbers, likely duplicates and missing tags (was Later).
-- 🔧 ReplayGain: track and album gain applied in Kaseki per track, Off / Track / Album setting (was Month 5).
+- 🚀 Music servers: Navidrome and other OpenSubsonic servers as a library source, streaming through Kaseki (gapless), Keep album offline, plays, hearts, ratings and playlists going back to the server, a Stream from servers quality setting, client certificates (.p12) for servers behind Cloudflare Access and similar, hiding a library (any music folder or server) from view, a reminder when adding a server with scrobbling on to let only one of them scrobble, and server songs syncing to devices and folders without keeping them offline first, with sync folders kept up to date after each server sync (was Later, part of the multi-device plan).
+- 🚀 Folders that can't be reached during a scan (an unplugged drive, a sleeping network share) keep their songs, with their stats and playlist spots, instead of being dropped (not on the plan; known issues now listed in `docs/known-issues.md`).
+- 🚀 Plugins run in their own sandbox (plugin API 2): each one gets only what Honeycomb gives it, and bundled scrobbling works as before. Plugin authors: see `docs/plugins.md` for the small API 2 update. Checked on macOS, Windows and Linux.
+- 🚀 Listening mode: a second interface for playing music (album cover grid, artists, playlists, songs, album pages, a big Now Playing view); the old one is now Advanced mode. Covers the album art grid (was Month 5).
+- 🚀 Library folders are watched: new and changed files are picked up on their own, no "Rescan now" needed (was Month 5).
+- 🚀 Library health: finds split albums, gaps in track numbers, likely duplicates and missing tags (was Later).
+- 🚀 ReplayGain: track and album gain applied in Kaseki per track, Off / Track / Album setting (was Month 5).
 
 **Done when:** a stranger can download an alpha for Mac or Linux, install it, and receive the next update automatically.
 
@@ -179,7 +179,7 @@ Moved here from April to keep 1.0 manageable:
 - Soft shadows and a little depth behind panels (no glass effects).
 - A cleanup script for contributors (`scripts/clean.sh`, dry run by default). Small enough to do any time.
 
-Multi-device over OpenSubsonic, planned in detail in `docs/ARCHITECTURE.md` (phases 1–6): the workspace split into shared crates, an OpenSubsonic server in the desktop app for paired phones, the desktop as a client of Navidrome and other Subsonic servers (🔧 on dev since 2026-11-09: streaming through Kaseki, pinning albums offline, ratings and play counts going back to the server), then the iOS app (separate, private repository) and cable sync. Phase 1 (the crate split) is small and could start early.
+Multi-device over OpenSubsonic, planned in detail in `docs/ARCHITECTURE.md` (phases 1–6): the workspace split into shared crates, an OpenSubsonic server in the desktop app for paired phones, the desktop as a client of Navidrome and other Subsonic servers (🚀 since 0.3.0: streaming through Kaseki, pinning albums offline, ratings and play counts going back to the server), then the iOS app (separate, private repository) and cable sync. Phase 1 (the crate split) is small and could start early.
 
 Sound-based playlists: score tracks by measured sound (grit, punch, density, BPM) with Honeycomb's own analysis code, learn from the listening history, and only then mix in Last.fm similarity. First step: BPM detection, filling a BPM column and smart rule.
 
