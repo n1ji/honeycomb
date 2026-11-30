@@ -42,9 +42,10 @@ export function fmtTime(secs: number): string {
 }
 
 export function fmtTotal(secs: number): string {
-  const hrs = Math.floor(secs / 3600);
-  const m = Math.round((secs % 3600) / 60);
-  if (hrs >= 24) return `${(secs / 86400).toFixed(1)} days`;
+  if (secs >= 86400) return `${(secs / 86400).toFixed(1)} days`;
+  const mins = Math.round(secs / 60);
+  const hrs = Math.floor(mins / 60);
+  const m = mins % 60;
   return hrs ? `${hrs} h ${m} min` : `${m} min`;
 }
 

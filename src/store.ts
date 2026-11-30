@@ -80,9 +80,14 @@ class Store {
 
   // ---------- loading ----------
 
+  private loadGen = 0;
+
   /** Reload the library. `background` keeps the scroll position (used while scanning). */
   async loadTracks(background = false) {
+    const gen = ++this.loadGen;
     const list = await api.getTracks();
+    // Reloads can overlap (scan progress, scan end, library-changed); an older answer mustn't win.
+    if (gen !== this.loadGen) return;
     this.tracks = new Map(list.map((t) => [t.id, t]));
     this.tracksVersion++;
     this.emit("tracks");
