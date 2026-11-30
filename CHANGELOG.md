@@ -6,6 +6,8 @@ and uses it as the GitHub release notes.
 
 ## Unreleased
 
+## 0.3.0, 2026-11-30
+
 - Total lengths no longer say "60 min" or "1 h 60 min" when a playlist is a few seconds short of a full hour.
 - Hearts reach Last.fm now: loving or unloving a song in Honeycomb loves or unloves it on Last.fm too (it waits and goes out later if you're offline). Settings → Plugins → Scrobbling has an **Import loved songs** button that hearts the songs you've loved on Last.fm that are in your library. It only goes one way on purpose: Last.fm doesn't remember unloves, so syncing back and forth would bring them back.
 - Syncing to a device: playlists keep songs that are both on a server and in your own files (they used to drop out of the playlist file), replacing a file keeps the old copy until the new one is in (so a cancelled sync never leaves a song missing), except on a nearly full drive, where the old one makes room first, and folders left with only Finder or Windows leftovers (`.DS_Store`, `._…`, `Thumbs.db`) get cleaned up.
