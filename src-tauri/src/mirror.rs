@@ -1005,6 +1005,22 @@ pub fn local_audio(conn: &Connection) -> Result<Vec<(i64, PathBuf)>> {
     Ok(out)
 }
 
+/// Writes `secs` of a server song from `start` on, converted to small MP3, into
+/// `dest`. Servers that can't start partway send the beginning.
+pub fn fetch_slice(conn: &Connection, track_id: i64, start: f64, secs: f64, dest: &Path) -> Result<()> {
+    const KBPS: u32 = 64;
+    let (source, rid) = remote_of(conn, track_id)?.ok_or_else(|| anyhow!("not a server song"))?;
+    let req = client(conn, source)?.stream(&rid, Some(("mp3", KBPS))).query("timeOffset", &(start.max(0.0) as u64).to_string());
+    let resp = req.call().map_err(|e| anyhow!("{}", crate::subsonic::describe(&e)))?;
+    if resp.content_type().contains("json") || resp.content_type().contains("xml") {
+        bail!("The server refused to send it");
+    }
+    let limit = (secs * KBPS as f64 * 125.0) as u64 + (64 << 10);
+    let mut out = fs::File::create(dest)?;
+    std::io::copy(&mut resp.into_reader().take(limit), &mut out).context("The download broke off")?;
+    Ok(())
+}
+
 struct Playable {
     track_id: i64,
     source: i64,

@@ -31,7 +31,8 @@ struct Worker {
 
 struct Job {
     id: i64,
-    file: PathBuf,
+    /// None: a server song, fetched in part to be measured.
+    file: Option<PathBuf>,
     mtime: i64,
     duration: f64,
 }
@@ -81,14 +82,32 @@ fn run(app: &AppHandle, db_path: &Path) -> Result<()> {
     let mut p = Progress { total: jobs.len(), running: true, ..Default::default() };
     let _ = app.emit("analysis-progress", &p);
     let mut shown = Instant::now();
+    let mut server_errors = 0;
+    let slice = std::env::temp_dir().join(format!("honeycomb-analysis-{}.mp3", std::process::id()));
     for job in jobs {
         if !WANTED.load(Ordering::SeqCst) {
             break;
         }
         p.done += 1;
-        // A drive that isn't plugged in: try again another time.
-        if job.file.is_file() {
-            let bpm = measure(&job.file, job.duration);
+        let bpm = match &job.file {
+            // A drive that isn't plugged in: try again another time.
+            Some(f) if !f.is_file() => None,
+            Some(f) => Some(measure(f, job.duration)),
+            // A few failures in a row: the server is away, leave its songs for another time.
+            None if server_errors >= 3 => None,
+            None => match mirror::fetch_slice(&conn, job.id, (job.duration - LISTEN_SECS) / 2.0, LISTEN_SECS, &slice) {
+                Ok(()) => {
+                    server_errors = 0;
+                    Some(measure(&slice, LISTEN_SECS))
+                }
+                Err(e) => {
+                    server_errors += 1;
+                    eprintln!("analysis: song {}: {e:#}", job.id);
+                    None
+                }
+            },
+        };
+        if let Some(bpm) = bpm {
             // The song may have left the library in the meantime.
             let saved = conn.execute(
                 "INSERT OR REPLACE INTO analysis (track_id, version, mtime, bpm) SELECT id, ?2, ?3, ?4 FROM tracks WHERE id = ?1",
@@ -104,12 +123,14 @@ fn run(app: &AppHandle, db_path: &Path) -> Result<()> {
             shown = Instant::now();
         }
     }
+    let _ = std::fs::remove_file(&slice);
     p.running = false;
     let _ = app.emit("analysis-progress", &p);
     Ok(())
 }
 
-/// Songs never measured, measured by an older Hakari, or changed since.
+/// Songs never measured, measured by an older Hakari, or changed since. Server
+/// songs that have to be downloaded come last.
 fn jobs(conn: &Connection) -> Result<Vec<Job>> {
     let mut remote: std::collections::HashMap<i64, PathBuf> = mirror::local_audio(conn).unwrap_or_default().into_iter().collect();
     let mut stmt = conn.prepare(
@@ -122,8 +143,9 @@ fn jobs(conn: &Connection) -> Result<Vec<Job>> {
     for row in rows {
         let (id, path, mtime, duration) = row?;
         let file = if mirror::is_remote(&path) { remote.remove(&id) } else { Some(PathBuf::from(path)) };
-        out.extend(file.map(|file| Job { id, file, mtime, duration }));
+        out.push(Job { id, file, mtime, duration });
     }
+    out.sort_by_key(|j| j.file.is_none());
     Ok(out)
 }
 
@@ -187,5 +209,32 @@ mod tests {
             let bpm = measure(Path::new(f), secs);
             println!("{:>6} {:>4} ms  {}", bpm.map_or("-".into(), |b| format!("{b:.1}")), t.elapsed().as_millis(), f.rsplit('/').next().unwrap());
         }
+    }
+
+    /// Measures every song of a Navidrome from a piece of each:
+    /// `HONEYCOMB_NAVIDROME=http://… HONEYCOMB_NAVIDROME_LOGIN=user:pass cargo test --lib server_slices -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn server_slices() {
+        let (Ok(url), Ok(login)) = (std::env::var("HONEYCOMB_NAVIDROME"), std::env::var("HONEYCOMB_NAVIDROME_LOGIN")) else { return };
+        let (user, pass) = login.split_once(':').unwrap();
+        let dir = std::env::temp_dir().join(format!("honeycomb-slices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        mirror::init(&dir.join("library.db"), &dir);
+        let mut conn = db::open(&dir.join("library.db")).unwrap();
+        db::migrate(&conn).unwrap();
+        mirror::migrate(&conn).unwrap();
+        let source = mirror::add_source(&conn, &url, user, pass).unwrap();
+        let pulled = mirror::pull(&mirror::client(&conn, source).unwrap(), &|_| {}).unwrap();
+        mirror::apply(&mut conn, source, &pulled).unwrap();
+        let slice = dir.join("slice.mp3");
+        for job in jobs(&conn).unwrap() {
+            assert!(job.file.is_none());
+            mirror::fetch_slice(&conn, job.id, (job.duration - LISTEN_SECS) / 2.0, LISTEN_SECS, &slice).unwrap();
+            let kb = std::fs::metadata(&slice).unwrap().len() / 1024;
+            let title = db::track_by_id(&conn, job.id).unwrap().unwrap().title;
+            println!("{:>6} {kb:>4} KB  {title}", measure(&slice, LISTEN_SECS).map_or("-".into(), |b| format!("{b:.1}")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

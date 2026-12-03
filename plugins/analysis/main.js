@@ -19,7 +19,7 @@ export async function activate(c) {
     progress = p;
     draws.forEach((draw) => draw());
   });
-  // New songs, and server songs that were kept offline. With nothing left to
+  // New songs. With nothing left to
   // measure a start changes nothing, so this doesn't go round in circles.
   c.library.onChange(() => {
     clearTimeout(timer);
@@ -41,7 +41,7 @@ export async function activate(c) {
       h(
         "p",
         { class: "muted" },
-        "Songs on this computer are measured in the background. Server songs are measured once they're kept offline or you've streamed them; nothing is downloaded for it. Right-click the column headers to show BPM.",
+        "Songs are measured in the background. For server songs, a small minute from the middle of each is downloaded (about half a megabyte), after the songs on this computer. Right-click the column headers to show BPM.",
       ),
     );
     draws.add(draw);
