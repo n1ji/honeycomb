@@ -37,6 +37,7 @@ These come first, ahead of the month order below:
 5. 🚀 **Watch library folders.** *Since 0.3.0.* Use the `notify` crate to start the quick rescan a moment after files change, so new music lands in the Inbox without "Rescan now". If a scan is already running, run another one when it finishes.
 6. 🚀 **Album art grid view.** *Since 0.3.0, as part of Listening mode:* a second interface made for playing music (album cover grid, artists, playlists, songs, album pages, a big Now Playing view), next to the current one, now called Advanced mode. Still open: cached cover thumbnails, so the grid loads small images instead of full-size covers.
 7. 🚀 **Listening mode.** *Since 0.3.0.* A second, simpler interface built around album art, Now Playing and lyrics. Today's interface becomes Advanced mode, a switch moves between them, and Sync works in both.
+8. 🟡 **Endless queue.** *Started 2026-12-03.* A bundled plugin that adds songs from the library when the queue runs low, chosen by genre, year, hearts, ratings and play counts. Next: measured sound (BPM first), then choosing how hard the songs should be.
 
 ## October 2026: done ahead of plan
 

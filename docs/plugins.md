@@ -10,7 +10,7 @@ With `HONEYCOMB_DATA_DIR` set, it's `$HONEYCOMB_DATA_DIR/plugins/`. Use that to 
 
 The folder name must match the plugin's `id`. A symlink to a folder elsewhere works too, which is handy while developing.
 
-Plugins that come with Honeycomb live in [`plugins/`](../plugins) in the repo and are bundled into the app (Scrobbling is one). They're off until turned on, like any other. A plugin with the same id in your plugins folder is used instead of the bundled one.
+Plugins that come with Honeycomb live in [`plugins/`](../plugins) in the repo and are bundled into the app (Scrobbling and Endless queue). They're off until turned on, like any other. A plugin with the same id in your plugins folder is used instead of the bundled one.
 
 ## plugin.json
 
@@ -50,9 +50,9 @@ export function deactivate() {}
 
 `ctx` is a `PluginContext`; its full shape, with comments, is in [`src/plugin-api.ts`](../src/plugin-api.ts). In short:
 
-- `library`: the tracks, `match()` to find library tracks for tracks from another service (same artist and title, similar length; version notes like "- 2011 Remaster" and "(feat. …)" are ignored), `onChange()`, and `setLoved()` / `onLoved()` to set and follow loved songs (`onLoved` fires for changes made in Honeycomb, not for the plugin's own `setLoved`).
+- `library`: the tracks (`tracks({ listed: true })` leaves out the Inbox and hidden libraries), `match()` to find library tracks for tracks from another service (same artist and title, similar length; version notes like "- 2011 Remaster" and "(feat. …)" are ignored), `onChange()`, and `setLoved()` / `onLoved()` to set and follow loved songs (`onLoved` fires for changes made in Honeycomb, not for the plugin's own `setLoved`).
 - `playlists`: list, create, replace tracks, show.
-- `player`: play or queue tracks, and `onNowPlaying()` / `onListened()` to follow what's playing. A song counts as listened to once half of it or 4 minutes have been heard, for songs over 30 seconds (Last.fm's rule), and fires once per play.
+- `player`: play or queue tracks, `queue()` / `onQueue()` to read the queue and hear when it changes, and `onNowPlaying()` / `onListened()` to follow what's playing. A song counts as listened to once half of it or 4 minutes have been heard, for songs over 30 seconds (Last.fm's rule), and fires once per play.
 - `http.request(url, { method, headers, body })`: the plugin's only way to the internet, and only to the manifest's `hosts`. Pass an object as `body` to send a form.
 - `settings` (plain strings; `get` answers straight away) and `secrets` (tokens, kept in the system keychain, not in `library.db`), both private to the plugin.
 - `openUrl()` and `waitForRedirect(port, path)` for OAuth: open the provider's sign-in page with `redirect_uri=http://127.0.0.1:<port><path>`, and `waitForRedirect` resolves with the redirect's query parameters.

@@ -66,6 +66,17 @@ test("a refused request rejects, and a form body is encoded", async (t) => {
   await assert.rejects(ctx.http.request("https://elsewhere.example/"), /isn't in the hosts/);
 });
 
+test("a plugin hears that the queue changed and can read it", async (t) => {
+  const queue = { trackIds: [3, 4], current: 0, shuffle: false, repeat: "off" };
+  const { ctx, host } = setup(t, {}, { answers: { "player.queue": () => queue } });
+  let heard;
+  ctx.player.onQueue(async () => (heard = await ctx.player.queue()));
+  host.postMessage({ event: "queue" });
+  await tick();
+  await tick();
+  assert.deepEqual(heard, queue);
+});
+
 test("a plugin that fails to start says why", async (t) => {
   const missing = setup(t, {});
   await missing.start();

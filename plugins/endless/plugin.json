@@ -1,0 +1,8 @@
+{
+  "id": "endless",
+  "name": "Endless queue",
+  "version": "1.0.0",
+  "description": "Keeps the music going: adds songs from your library that fit when the queue runs low.",
+  "main": "main.js",
+  "apiVersion": 2
+}

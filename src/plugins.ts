@@ -91,7 +91,7 @@ const ids = (v: unknown): number[] => (Array.isArray(v) ? v.map(Number).filter(N
 
 /** What a plugin can ask for, by name. `p` is the plugin whose port the request came in on. */
 const handlers: Record<string, (p: Running, ...args: any[]) => unknown> = {
-  "library.tracks": () => [...store.tracks.values()],
+  "library.tracks": (_p, listed) => [...store.tracks.values()].filter((t) => !listed || (!t.inbox && store.shown(t))),
   "library.track": (_p, id) => store.tracks.get(Number(id)),
   "library.match": (_p, candidates) => invoke("match_tracks", { candidates }),
   "library.setLoved": async (_p, trackIds, loved) => {
@@ -113,6 +113,10 @@ const handlers: Record<string, (p: Running, ...args: any[]) => unknown> = {
   "playlists.show": (_p, id) => store.setView({ kind: "playlist", id: Number(id) }),
   "player.play": (_p, trackIds, index) => api.load(ids(trackIds), Number(index) || 0),
   "player.enqueue": (_p, trackIds, next) => api.enqueue(ids(trackIds), !!next),
+  "player.queue": () => {
+    const { trackIds, current, shuffle, repeat } = store.queue;
+    return { trackIds, current, shuffle, repeat };
+  },
   "http.request": (p, request) => invoke("plugin_http", { plugin: p.manifest.id, request }),
   "settings.set": async (p, key, value) => {
     const name = `plugin.${p.manifest.id}.${key}`;
@@ -152,6 +156,14 @@ function follow() {
   following = true;
   const each = (event: string, data: Record<string, unknown> = {}) => active.forEach((p) => p.port.postMessage({ event, ...data }));
   store.on("tracks", () => each("library"));
+  // The topic also fires for the volume.
+  let last = store.queue;
+  store.on("queue", () => {
+    const q = store.queue;
+    const same = q.trackIds === last.trackIds && q.current === last.current && q.shuffle === last.shuffle && q.repeat === last.repeat;
+    last = q;
+    if (!same) each("queue");
+  });
   void listen<{ trackId: number }>("player-now-playing", (e) => {
     const track = store.tracks.get(e.payload.trackId);
     if (track) each("nowPlaying", { track });

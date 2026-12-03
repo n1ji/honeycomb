@@ -176,7 +176,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
 
   // ---------- events from Honeycomb ----------
 
-  const subscribers = { library: new Set(), nowPlaying: new Set(), listened: new Set(), loved: new Set() };
+  const subscribers = { library: new Set(), nowPlaying: new Set(), listened: new Set(), loved: new Set(), queue: new Set() };
   const guarded = (fn, ...args) => {
     try {
       const r = fn(...args);
@@ -192,6 +192,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
     nowPlaying: ({ track }) => subscribers.nowPlaying.forEach((fn) => guarded(fn, track)),
     listened: ({ track, playedAt }) => subscribers.listened.forEach((fn) => guarded(fn, track, playedAt)),
     loved: ({ track, loved }) => subscribers.loved.forEach((fn) => guarded(fn, track, loved)),
+    queue: () => subscribers.queue.forEach((fn) => guarded(fn)),
     dom: ({ id, type, value, checked, key }) => {
       const el = elements.get(id)?.deref();
       if (!el) return;
@@ -250,7 +251,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
   const ctx = {
     manifest,
     library: {
-      tracks: () => call("library.tracks"),
+      tracks: ({ listed = false } = {}) => call("library.tracks", listed),
       track: (id) => call("library.track", id),
       match: (candidates) => call("library.match", candidates),
       onChange: (fn) => void subscribers.library.add(fn),
@@ -267,6 +268,8 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
     player: {
       play: (trackIds, index = 0) => call("player.play", trackIds, index),
       enqueue: (trackIds, next = false) => call("player.enqueue", trackIds, next),
+      queue: () => call("player.queue"),
+      onQueue: (fn) => void subscribers.queue.add(fn),
       onNowPlaying: (fn) => void subscribers.nowPlaying.add(fn),
       onListened: (fn) => void subscribers.listened.add(fn),
     },

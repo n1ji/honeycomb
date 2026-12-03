@@ -9,7 +9,7 @@
  *
  * Plugins can copy this file for type checking; it only uses types.
  */
-import type { Playlist, Track } from "./api";
+import type { Playlist, QueueState, Track } from "./api";
 
 export type { Playlist, Track };
 
@@ -106,11 +106,16 @@ export interface PluginModal {
   close(): void;
 }
 
+export type PluginQueue = Pick<QueueState, "trackIds" | "current" | "shuffle" | "repeat">;
+
 export interface PluginContext {
   manifest: PluginManifest;
   library: {
-    /** Every track in the library, as loaded right now. */
-    tracks(): Promise<Track[]>;
+    /**
+     * Every track in the library, as loaded right now. `listed` leaves out the
+     * Inbox and the libraries the user has hidden.
+     */
+    tracks(options?: { listed?: boolean }): Promise<Track[]>;
     track(id: number): Promise<Track | undefined>;
     /** Library ids for outside tracks, null where nothing matched. Same artist and title, similar length. */
     match(candidates: MatchCandidate[]): Promise<(number | null)[]>;
@@ -134,6 +139,9 @@ export interface PluginContext {
   player: {
     play(trackIds: number[], index?: number): Promise<void>;
     enqueue(trackIds: number[], next?: boolean): Promise<void>;
+    queue(): Promise<PluginQueue>;
+    /** The queue's songs, the current one, shuffle or repeat changed. Ask `queue()` for the new state. */
+    onQueue(fn: () => void): void;
     /** A song started playing (again after a pause doesn't count). */
     onNowPlaying(fn: (track: Track) => void): void;
     /**

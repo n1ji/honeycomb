@@ -6,6 +6,8 @@ and uses it as the GitHub release notes.
 
 ## Unreleased
 
+- New plugin: **Endless queue**. Turn it on in Settings → Plugins, switch on ∞ in the sidebar, and when your queue is about to run out Honeycomb adds more songs from your library that fit what's playing. Your own picks always play first. You can keep it to one genre or to your hearts, and slide between old favorites and songs you hardly ever play. It waits while repeat is on.
+
 ## 0.3.0, 2026-11-30
 
 - Total lengths no longer say "60 min" or "1 h 60 min" when a playlist is a few seconds short of a full hour.
