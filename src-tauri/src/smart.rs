@@ -33,6 +33,7 @@ fn column(field: &str) -> Option<(&'static str, Kind)> {
         "playCount" => ("play_count", Kind::Num),
         "bitrate" => ("bitrate", Kind::Num),
         "bitDepth" => ("bit_depth", Kind::Num),
+        "bpm" => ("(SELECT bpm FROM analysis WHERE track_id = tracks.id)", Kind::Num),
         "dateAdded" => ("date_added", Kind::Date),
         "lastPlayed" => ("last_played", Kind::Date),
         _ => return None,

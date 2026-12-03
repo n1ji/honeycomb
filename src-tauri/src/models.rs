@@ -36,6 +36,8 @@ pub struct Track {
     /// Only the player uses it, so it isn't sent to the UI.
     #[serde(skip)]
     pub rg: ReplayGain,
+    /// Measured tempo (see `analysis.rs`).
+    pub bpm: Option<f32>,
 }
 
 /// ReplayGain from the file's tags: gains in dB, peaks as linear amplitude.
@@ -54,7 +56,7 @@ pub struct ReplayGain {
 pub struct TrackTable(pub Vec<Track>);
 
 /// `Track`'s fields as the UI names them, in the order `TrackTable` sends them.
-pub const TRACK_FIELDS: [&str; 25] = [
+pub const TRACK_FIELDS: [&str; 26] = [
     "id",
     "path",
     "title",
@@ -80,6 +82,7 @@ pub const TRACK_FIELDS: [&str; 25] = [
     "loved",
     "inbox",
     "bitDepth",
+    "bpm",
 ];
 
 impl Serialize for TrackTable {
@@ -124,6 +127,7 @@ impl Serialize for TrackTable {
                 r.serialize_element(&t.loved)?;
                 r.serialize_element(&t.inbox)?;
                 r.serialize_element(&t.bit_depth)?;
+                r.serialize_element(&t.bpm)?;
                 r.end()
             }
         }
@@ -228,6 +232,7 @@ mod tests {
             inbox: false,
             bit_depth: Some(24),
             rg: ReplayGain::default(),
+            bpm: Some(128.0),
         };
         let obj = serde_json::to_value(&t).unwrap();
         let table = serde_json::to_value(TrackTable(vec![t])).unwrap();

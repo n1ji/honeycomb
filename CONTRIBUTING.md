@@ -27,6 +27,7 @@ A few parts are shared with Honeycomb apps for other platforms. Pull requests th
 | --- | --- |
 | `src-tauri/src/kaseki.rs`, `src-tauri/src/convert.rs` | `crates/kaseki/` |
 | `src-tauri/src/models.rs`, `src-tauri/src/db.rs`, `src-tauri/src/smart.rs`, `src-tauri/src/meta.rs`, `src-tauri/src/scanner.rs`, `src-tauri/src/matching.rs`, `src-tauri/src/lyrics.rs`, `src-tauri/src/net.rs` | `crates/honeycomb-core/` |
+| `crates/hakari/` | `crates/hakari/` |
 | (not written yet) | the shared OpenSubsonic client and sync crate, once it exists |
 
 Everything else, including the UI (`src/`), the rest of `src-tauri/`, plugins, scripts and docs, is **not** covered.

@@ -528,7 +528,7 @@ impl Source {
 
     /// Seek to `secs`; returns where playback will start, or `None` when
     /// that's past the end.
-    fn seek(&mut self, secs: f64) -> Option<f64> {
+    pub(crate) fn seek(&mut self, secs: f64) -> Option<f64> {
         if secs <= 0.0 {
             return Some(0.0);
         }

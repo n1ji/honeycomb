@@ -1,0 +1,10 @@
+[package]
+name = "hakari"
+version = "0.1.0"
+description = "Measures how a song sounds. Starts with its tempo."
+authors = ["n1ji"]
+license = "GPL-3.0-or-later"
+edition = "2024"
+
+[dependencies]
+rustfft = "6"

@@ -22,6 +22,7 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "duration", label: "Length (seconds)", kind: "num" },
   { key: "bitrate", label: "Bitrate (kbps)", kind: "num" },
   { key: "bitDepth", label: "Bit depth", kind: "num" },
+  { key: "bpm", label: "BPM (needs the Sound analysis plugin)", kind: "num" },
   { key: "dateAdded", label: "Date added", kind: "date" },
   { key: "lastPlayed", label: "Last played", kind: "date" },
 ];

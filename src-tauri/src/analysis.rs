@@ -1,0 +1,191 @@
+//! Measures the library's songs with Hakari, one at a time in the background,
+//! and keeps the numbers in the `analysis` table. Runs while the Sound
+//! analysis plugin is on.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use rusqlite::{Connection, params};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::{AppState, db, kaseki::Source, mirror};
+
+/// How much of each song is listened to, from its middle.
+const LISTEN_SECS: f64 = 60.0;
+/// Results go to the window in batches; each one makes it sort the library again.
+const SHOW_EVERY: Duration = Duration::from_secs(10);
+
+static WANTED: AtomicBool = AtomicBool::new(false);
+static WORKER: Mutex<Worker> = Mutex::new(Worker { running: false, again: false });
+
+struct Worker {
+    running: bool,
+    /// Asked to start while running: look for new songs once more at the end.
+    again: bool,
+}
+
+struct Job {
+    id: i64,
+    file: PathBuf,
+    mtime: i64,
+    duration: f64,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+    done: usize,
+    total: usize,
+    running: bool,
+    measured: Vec<(i64, Option<f32>)>,
+}
+
+/// Measure what hasn't been measured yet.
+#[tauri::command]
+pub fn analysis_start(app: AppHandle, state: State<AppState>) {
+    WANTED.store(true, Ordering::SeqCst);
+    let mut w = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    if w.running {
+        w.again = true;
+        return;
+    }
+    w.running = true;
+    let db_path = state.db_path.clone();
+    std::thread::spawn(move || {
+        loop {
+            if let Err(e) = run(&app, &db_path) {
+                eprintln!("analysis: {e:#}");
+            }
+            let mut w = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+            if !std::mem::take(&mut w.again) || !WANTED.load(Ordering::SeqCst) {
+                w.running = false;
+                break;
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub fn analysis_stop() {
+    WANTED.store(false, Ordering::SeqCst);
+}
+
+fn run(app: &AppHandle, db_path: &Path) -> Result<()> {
+    let conn = db::open(db_path)?;
+    let jobs = jobs(&conn)?;
+    let mut p = Progress { total: jobs.len(), running: true, ..Default::default() };
+    let _ = app.emit("analysis-progress", &p);
+    let mut shown = Instant::now();
+    for job in jobs {
+        if !WANTED.load(Ordering::SeqCst) {
+            break;
+        }
+        p.done += 1;
+        // A drive that isn't plugged in: try again another time.
+        if job.file.is_file() {
+            let bpm = measure(&job.file, job.duration);
+            // The song may have left the library in the meantime.
+            let saved = conn.execute(
+                "INSERT OR REPLACE INTO analysis (track_id, version, mtime, bpm) SELECT id, ?2, ?3, ?4 FROM tracks WHERE id = ?1",
+                params![job.id, hakari::VERSION, job.mtime, bpm],
+            )?;
+            if saved > 0 {
+                p.measured.push((job.id, bpm));
+            }
+        }
+        if shown.elapsed() > SHOW_EVERY {
+            let _ = app.emit("analysis-progress", &p);
+            p.measured.clear();
+            shown = Instant::now();
+        }
+    }
+    p.running = false;
+    let _ = app.emit("analysis-progress", &p);
+    Ok(())
+}
+
+/// Songs never measured, measured by an older Hakari, or changed since.
+fn jobs(conn: &Connection) -> Result<Vec<Job>> {
+    let mut remote: std::collections::HashMap<i64, PathBuf> = mirror::local_audio(conn).unwrap_or_default().into_iter().collect();
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.path, t.mtime, t.duration FROM tracks t LEFT JOIN analysis a ON a.track_id = t.id
+         WHERE t.inbox = 0 AND (a.track_id IS NULL OR a.version < ?1 OR a.mtime <> t.mtime)
+         ORDER BY t.play_count DESC, t.id",
+    )?;
+    let rows = stmt.query_map([hakari::VERSION], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, path, mtime, duration) = row?;
+        let file = if mirror::is_remote(&path) { remote.remove(&id) } else { Some(PathBuf::from(path)) };
+        out.extend(file.map(|file| Job { id, file, mtime, duration }));
+    }
+    Ok(out)
+}
+
+fn measure(file: &Path, duration: f64) -> Option<f32> {
+    // Decoders for unusual files have been known to panic.
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut src = Source::open(&file.to_string_lossy()).ok()?;
+        src.seek((duration - LISTEN_SECS) / 2.0)?;
+        let (mut mono, mut rate) = (Vec::new(), 0);
+        while let Some((samples, ch, r)) = src.decode_next() {
+            // A chained stream can change rate partway.
+            if rate != 0 && r != rate {
+                break;
+            }
+            rate = r;
+            mono.extend(samples.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
+            if mono.len() as f64 >= LISTEN_SECS * rate as f64 {
+                break;
+            }
+        }
+        hakari::bpm(&mono, rate.max(1))
+    }))
+    .ok()
+    .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn songs_are_measured_once_and_again_after_a_change() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        mirror::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (id, path, date_added, mtime) VALUES (1, '/a.flac', 0, 5), (2, '/b.flac', 0, 5), (3, '/c.flac', 0, 5);
+             UPDATE tracks SET inbox = 1 WHERE id = 3;",
+        )
+        .unwrap();
+        let ids = || jobs(&conn).unwrap().iter().map(|j| j.id).collect::<Vec<_>>();
+        assert_eq!(ids(), [1, 2], "the Inbox waits");
+        conn.execute("INSERT INTO analysis VALUES (1, ?1, 5, 120.5), (2, ?1, 5, NULL)", [hakari::VERSION]).unwrap();
+        assert!(ids().is_empty());
+        assert_eq!(db::track_by_id(&conn, 1).unwrap().unwrap().bpm, Some(120.5));
+        conn.execute("UPDATE tracks SET mtime = 6 WHERE id = 2", []).unwrap();
+        assert_eq!(ids(), [2]);
+        let rules = serde_json::from_str(r#"{"match":"all","rules":[{"field":"bpm","op":"gt","value":"120"}],"sortBy":"bpm","desc":false,"limit":null}"#).unwrap();
+        assert_eq!(crate::smart::evaluate(&conn, &rules).unwrap(), [1]);
+    }
+
+    /// Prints the tempo of real files, one path per line in the list:
+    /// `HONEYCOMB_BPM_LIST=files.txt cargo test --release --lib bpm_of_real_files -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bpm_of_real_files() {
+        let Ok(list) = std::env::var("HONEYCOMB_BPM_LIST") else { return };
+        for f in std::fs::read_to_string(list).unwrap().lines() {
+            let t = Instant::now();
+            let secs = crate::meta::read_track(Path::new(f)).map(|t| t.duration).unwrap_or(0.0);
+            let bpm = measure(Path::new(f), secs);
+            println!("{:>6} {:>4} ms  {}", bpm.map_or("-".into(), |b| format!("{b:.1}")), t.elapsed().as_millis(), f.rsplit('/').next().unwrap());
+        }
+    }
+}

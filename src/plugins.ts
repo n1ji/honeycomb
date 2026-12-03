@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type Track } from "./api";
-import type { PluginManifest } from "./plugin-api";
+import type { AnalysisProgress, PluginManifest } from "./plugin-api";
 import { BOOT, bootHash } from "./plugin-boot.js";
 import { PluginDom, SidebarEntry } from "./plugin-dom";
 import RUNTIME from "./plugin-runtime.js?raw";
@@ -117,6 +117,8 @@ const handlers: Record<string, (p: Running, ...args: any[]) => unknown> = {
     const { trackIds, current, shuffle, repeat } = store.queue;
     return { trackIds, current, shuffle, repeat };
   },
+  "analysis.start": () => invoke("analysis_start"),
+  "analysis.stop": () => invoke("analysis_stop"),
   "http.request": (p, request) => invoke("plugin_http", { plugin: p.manifest.id, request }),
   "settings.set": async (p, key, value) => {
     const name = `plugin.${p.manifest.id}.${key}`;
@@ -163,6 +165,15 @@ function follow() {
     const same = q.trackIds === last.trackIds && q.current === last.current && q.shuffle === last.shuffle && q.repeat === last.repeat;
     last = q;
     if (!same) each("queue");
+  });
+  void listen<AnalysisProgress & { measured: [number, number | null][] }>("analysis-progress", (e) => {
+    const { measured, ...progress } = e.payload;
+    const changed = measured.flatMap(([id, bpm]) => {
+      const t = store.tracks.get(id);
+      return t && t.bpm !== bpm ? [{ ...t, bpm }] : [];
+    });
+    if (changed.length) store.updateTracks(changed);
+    each("analysis", { progress });
   });
   void listen<{ trackId: number }>("player-now-playing", (e) => {
     const track = store.tracks.get(e.payload.trackId);
@@ -238,11 +249,12 @@ async function activate(m: PluginManifest) {
         }
       };
     });
+    // Before the plugin starts: it may set off work that reports back at once.
+    follow();
     const boot = { honeycomb: "boot", runtime: RUNTIME, files, main: m.main, manifest: m, settings: ownSettings(m.id) };
     frame.contentWindow!.postMessage(boot, "*", [port2]);
     await ready;
     active.set(m.id, running);
-    follow();
   } catch (e) {
     if (p) unload(p);
     else frame?.remove();

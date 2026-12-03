@@ -12,6 +12,12 @@ export const genresOf = (text) =>
     .map((g) => g.trim().toLowerCase())
     .filter(Boolean);
 
+/** How far apart two tempos are. Half and double count as the same, since measuring mixes them up. */
+const tempoGap = (a, b) => {
+  const octaves = Math.log2(a / b);
+  return Math.abs(octaves - Math.round(octaves));
+};
+
 const artistOf = (t) => (t.albumArtist || t.artist || "").toLowerCase();
 
 /**
@@ -49,6 +55,7 @@ export function pick(tracks, { queue, count, familiar, genre, lovedOnly, skipped
     if (genresOf(t.genre).some((g) => seedGenres.has(g))) s += 2;
     if (seed && artistOf(t) === artistOf(seed)) s += 0.5;
     if (seed?.year && t.year) s += Math.max(0, 1 - Math.abs(t.year - seed.year) / 15);
+    if (seed?.bpm && t.bpm) s += 1.5 * Math.max(0, 1 - tempoGap(seed.bpm, t.bpm) / 0.15);
     if (t.loved) s += 0.75;
     if (t.rating) s += (t.rating - 5) / 5;
     if (skipped.has(t.id)) s -= 3;

@@ -1,6 +1,6 @@
 # Honeycomb Contributor License Agreement
 
-This agreement only applies to contributions to the **covered code** listed in [CONTRIBUTING.md](CONTRIBUTING.md#contributor-license-agreement): Kaseki, the audio engine, and the shared library code. Contributions to the rest of Honeycomb don't need it.
+This agreement only applies to contributions to the **covered code** listed in [CONTRIBUTING.md](CONTRIBUTING.md#contributor-license-agreement): Kaseki, the audio engine, Hakari, the sound analysis, and the shared library code. Contributions to the rest of Honeycomb don't need it.
 
 **Why it exists:** the covered code is also used in Honeycomb apps for other platforms, and those apps may not be open source. To do that, n1ji needs permission to use your contribution under terms other than the GPL. You keep your copyright, and your contribution stays available under the GPL here.
 

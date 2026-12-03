@@ -1,3 +1,4 @@
+mod analysis;
 mod convert;
 mod db;
 mod importer;
@@ -879,6 +880,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            analysis::analysis_start,
+            analysis::analysis_stop,
             get_tracks,
             get_folders,
             add_folder,

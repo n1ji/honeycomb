@@ -8,7 +8,8 @@ use crate::models::{Playlist, ReplayGain, SmartRules, Track};
 pub const TRACK_COLS: &str = "id, path, title, artist, album_artist, album, genre, composer, comment, \
      year, track_no, disc_no, duration, bitrate, sample_rate, format, rating, play_count, \
      last_played, date_added, mtime, has_art, loved, inbox, bit_depth, \
-     rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak";
+     rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, \
+     (SELECT bpm FROM analysis WHERE track_id = tracks.id)";
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -84,7 +85,14 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             heard REAL NOT NULL,
             reason TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_listens_track ON listens(track_id);",
+        CREATE INDEX IF NOT EXISTS idx_listens_track ON listens(track_id);
+        -- What Hakari measured. bpm NULL means there's no steady beat, or the file can't be decoded.
+        CREATE TABLE IF NOT EXISTS analysis (
+            track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            mtime INTEGER NOT NULL,
+            bpm REAL
+        );",
     )?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < SCHEMA_VERSION {
@@ -193,6 +201,7 @@ pub fn row_to_track(row: &Row) -> rusqlite::Result<Track> {
             album_gain: row.get(27)?,
             album_peak: row.get(28)?,
         },
+        bpm: row.get(29)?,
     })
 }
 

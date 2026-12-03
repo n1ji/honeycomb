@@ -29,6 +29,8 @@ export interface Track {
   inbox: boolean;
   /** Bits per sample, for lossless files. */
   bitDepth: number | null;
+  /** Measured tempo; null until the Sound analysis plugin got to it, or with no steady beat. */
+  bpm: number | null;
 }
 
 /** A Subsonic or OpenSubsonic server the library mirrors. */

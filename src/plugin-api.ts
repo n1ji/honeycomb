@@ -108,6 +108,12 @@ export interface PluginModal {
 
 export type PluginQueue = Pick<QueueState, "trackIds" | "current" | "shuffle" | "repeat">;
 
+export interface AnalysisProgress {
+  done: number;
+  total: number;
+  running: boolean;
+}
+
 export interface PluginContext {
   manifest: PluginManifest;
   library: {
@@ -150,6 +156,13 @@ export interface PluginContext {
      * Unix seconds. Fires once per play.
      */
     onListened(fn: (track: Track, playedAt: number) => void): void;
+  };
+  /** Measuring how songs sound. The app does the work and fills in `Track.bpm`. */
+  analysis: {
+    /** Measure the songs that haven't been yet, in the background. */
+    start(): Promise<void>;
+    stop(): Promise<void>;
+    onProgress(fn: (progress: AnalysisProgress) => void): void;
   };
   http: {
     /** Goes through Honeycomb, so CORS doesn't apply. Only hosts in the manifest. Never throws on 4xx/5xx. */

@@ -467,6 +467,7 @@ fn to_track(source: i64, s: &Song) -> Track {
         inbox: false,
         bit_depth: s.bit_depth.filter(|b| *b > 0),
         rg: Default::default(),
+        bpm: None,
     }
 }
 
@@ -985,6 +986,23 @@ fn stream_cache_path(source: i64, rid: &str, suffix: &str, transcode: Option<&(S
         Some((fmt, kbps)) => dir.join(format!("{source}-{}-{fmt}{kbps}.{}", safe(rid), ext_or(fmt))),
         None => dir.join(format!("{source}-{}.{}", safe(rid), ext_or(suffix))),
     })
+}
+
+/// Server songs whose audio is already on this computer (kept offline, or
+/// streamed not long ago), with the file. Nothing is downloaded.
+pub fn local_audio(conn: &Connection) -> Result<Vec<(i64, PathBuf)>> {
+    let tc = transcode(conn, "serverStream");
+    let mut stmt = conn.prepare("SELECT track_id, source_id, remote_id, suffix, file FROM remote_tracks")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, source, rid, suffix, file) = row?;
+        let cached = stream_cache_path(source, &rid, &suffix, tc.as_ref())?;
+        if let Some(f) = file.map(PathBuf::from).into_iter().chain([cached]).find(|f| f.is_file()) {
+            out.push((id, f));
+        }
+    }
+    Ok(out)
 }
 
 struct Playable {

@@ -23,6 +23,12 @@ test("the slider leans towards songs played a lot or hardly at all", () => {
   assert.ok(pick(lib, { ...options, familiar: 0 }).every((id) => id < 10));
 });
 
+test("prefers a close tempo, half and double included", () => {
+  const bpms = [140, 141, 70, 280, 139, 138];
+  const lib = songs(40, (id) => ({ bpm: bpms[id - 1] ?? 105 }));
+  assert.deepEqual(pick(lib, options).sort((a, b) => a - b), [2, 3, 4, 5, 6]);
+});
+
 test("spaces artists out, and a tiny library repeats instead of stopping", () => {
   const lib = songs(30, (id) => ({ artist: `Artist ${id % 6}` }));
   const artists = [1, ...pick(lib, { ...options, count: 10 })].map((id) => id % 6);
