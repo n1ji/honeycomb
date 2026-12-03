@@ -31,6 +31,9 @@ const IDLE_CLOSE: Duration = Duration::from_secs(30);
 const MAX_SKIPS: usize = 5;
 /// How many tracks ahead the decoder is told about.
 const PLAN_LEN: usize = 4;
+/// Skips closer together than this count as skipping through the queue: the
+/// song landed on is opened once no skip has come for this long.
+const SKIP_SETTLE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone)]
 pub struct QItem {
@@ -248,6 +251,9 @@ struct Engine<R: Runtime> {
     last_device_check: Instant,
     /// Where to pick up again once an output device is available.
     resume: Option<(usize, f64)>,
+    /// `current` was skipped to and gets opened at this time.
+    landing: Option<Instant>,
+    last_skip: Option<Instant>,
     /// (playing item uid, playing) last shown in the OS media controls.
     media_shown: Option<(u64, bool)>,
     /// Position jumped; the OS controls need the new position.
@@ -292,6 +298,8 @@ impl<R: Runtime> Engine<R> {
             device: None,
             last_device_check: Instant::now(),
             resume: None,
+            landing: None,
+            last_skip: None,
             media_shown: None,
             media_dirty: false,
             media_last_index: None,
@@ -306,7 +314,9 @@ impl<R: Runtime> Engine<R> {
     fn run(mut self, rx: Receiver<Cmd>) {
         loop {
             // Wake often only while playing; idle, wait for a command.
-            let timeout = if self.out.is_some() && self.active && !self.paused {
+            let timeout = if let Some(at) = self.landing {
+                Some(at.saturating_duration_since(Instant::now()))
+            } else if self.out.is_some() && self.active && !self.paused {
                 Some(TICK)
             } else if self.out.is_some() || self.resume.is_some() {
                 Some(DEVICE_CHECK)
@@ -325,6 +335,13 @@ impl<R: Runtime> Engine<R> {
                     while let Ok(cmd) = rx.try_recv() {
                         self.guarded(|e| e.handle_cmd(cmd));
                     }
+                    force = true;
+                }
+                Err(RecvTimeoutError::Timeout) if self.landing.is_some() => {
+                    self.guarded(|e| {
+                        e.land();
+                        e.emit_queue();
+                    });
                     force = true;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -346,6 +363,11 @@ impl<R: Runtime> Engine<R> {
 
     fn handle_cmd(&mut self, cmd: Cmd) {
         self.poll();
+        match cmd {
+            // These carry on skipping, or replace the song anyway.
+            Cmd::Next | Cmd::Prev | Cmd::Volume(_) | Cmd::Emit | Cmd::Enqueue(..) | Cmd::Load(..) | Cmd::Jump(_) | Cmd::Clear => {}
+            _ => self.land(),
+        }
         match cmd {
             Cmd::Load(items, index) => {
                 self.note_ending("replaced");
@@ -392,7 +414,7 @@ impl<R: Runtime> Engine<R> {
                         None
                     };
                     match next {
-                        Some(n) => self.start(n),
+                        Some(n) => self.skip_to(n),
                         None => self.stop(),
                     }
                 }
@@ -403,7 +425,7 @@ impl<R: Runtime> Engine<R> {
                         self.seek(0.0);
                     } else {
                         self.note_ending("previous");
-                        self.start(cur - 1);
+                        self.skip_to(cur - 1);
                     }
                 }
             }
@@ -529,6 +551,25 @@ impl<R: Runtime> Engine<R> {
         }
     }
 
+    /// Move to queue[index] now and open it in a moment, so skipping through
+    /// the queue doesn't open (or download) every song on the way.
+    fn skip_to(&mut self, index: usize) {
+        let now = Instant::now();
+        let rapid = self.landing.is_some() || self.last_skip.is_some_and(|t| now - t < SKIP_SETTLE);
+        self.halt();
+        self.resume = None;
+        self.current = Some(index);
+        self.last_skip = Some(now);
+        self.landing = Some(if rapid { now + SKIP_SETTLE } else { now });
+    }
+
+    /// Open the song that was skipped to, if that's still to be done.
+    fn land(&mut self) {
+        if let (Some(_), Some(cur)) = (self.landing.take(), self.current) {
+            self.start(cur);
+        }
+    }
+
     /// Start queue[index], skipping unplayable files.
     fn start(&mut self, index: usize) {
         self.restart_at(index, 0.0, false);
@@ -541,6 +582,7 @@ impl<R: Runtime> Engine<R> {
         if index >= self.queue.len() {
             return;
         }
+        self.landing = None;
         let mut i = index;
         let mut skipped = 0;
         while skipped < self.queue.len().min(MAX_SKIPS) {
@@ -638,6 +680,7 @@ impl<R: Runtime> Engine<R> {
 
     /// Silence the decoder without touching the queue position.
     fn halt(&mut self) {
+        self.landing = None;
         self.epoch += 1;
         self.segs.clear();
         self.sent_plan = None;
@@ -906,9 +949,14 @@ impl<R: Runtime> Engine<R> {
         self.check_device();
         self.check_idle();
         self.fix_preload();
-        self.sync_media();
+        // Mid-skip, the OS controls and the file's details wait for the song landed on.
+        if self.landing.is_none() {
+            self.sync_media();
+        }
         self.follow_listen();
-        self.follow_signal(force);
+        if self.landing.is_none() {
+            self.follow_signal(force);
+        }
         self.emit_tick(force);
     }
 
@@ -1095,7 +1143,7 @@ impl<R: Runtime> Engine<R> {
             Some(q) => (Some(q.track_id), q.duration),
             None => (None, 0.0),
         };
-        let tick = Tick { track_id, position: self.position(), duration, playing: self.active && !self.paused };
+        let tick = Tick { track_id, position: self.position(), duration, playing: self.landing.is_some() || (self.active && !self.paused) };
         if !force && !tick.playing && self.last_tick.as_ref() == Some(&tick) {
             return;
         }
@@ -1328,6 +1376,35 @@ mod tests {
         assert_eq!(reasons, [(1, "next"), (2, "finished"), (3, "stopped")], "{rows:?}");
         assert!((0.3..1.5).contains(&rows[0].2), "skipped at {}", rows[0].2);
         assert!((0.5..2.0).contains(&rows[2].2), "stopped at {}", rows[2].2);
+    }
+
+    /// Skipping quickly opens only the song landed on: the missing files in
+    /// between would each report an error.
+    #[test]
+    #[ignore]
+    fn fast_skips_open_only_the_last_song() {
+        let dir = std::env::temp_dir().join(format!("hc-skips-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.wav");
+        write_wav(&good, 44100, 44100 * 20, |i| (i % 2000) as i16);
+        let rig = Rig::new(&dir);
+        let mut items = vec![item(1, &good, 20.0), item(2, &good, 20.0)];
+        items.extend((3..=9).map(|i| item(i, &dir.join(format!("{i}.wav")), 20.0)));
+        items.push(item(10, &good, 20.0));
+        rig.send(Cmd::Load(items, 0));
+        rig.playing(1, "track 1");
+        for _ in 0..9 {
+            rig.send(Cmd::Next);
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        rig.playing(10, "the last one");
+        rig.wait("player-tick", 2.0, "sound", |t| t["trackId"] == 10 && t["position"].as_f64().unwrap() > 0.2);
+        assert_eq!(rig.count("player-error"), 0);
+        // Pausing mid-skip still pauses the song landed on.
+        rig.send(Cmd::Prev);
+        rig.send(Cmd::Next);
+        rig.send(Cmd::Pause);
+        rig.wait("player-tick", 2.0, "the pause", |t| t["trackId"] == 10 && t["playing"] == false);
     }
 
     #[test]

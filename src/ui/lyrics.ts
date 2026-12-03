@@ -91,6 +91,9 @@ export function mountLyrics(box: HTMLElement) {
     box.classList.remove("synced");
     if (id === null) return message("Nothing playing");
     message("Looking for lyrics…");
+    // Skipping through songs shouldn't look each one up.
+    await new Promise((r) => setTimeout(r, 400));
+    if (trackId !== id) return;
     try {
       const l = await lyricsFor(id);
       if (trackId === id) render(l);

@@ -7,6 +7,7 @@ and uses it as the GitHub release notes.
 ## Unreleased
 
 - New plugin: **Endless queue**. Turn it on in Settings → Plugins, switch on ∞ in the sidebar, and when your queue is about to run out Honeycomb adds more songs from your library that fit what's playing. Your own picks always play first. You can keep it to one genre or to your hearts, and slide between old favorites and songs you hardly ever play. It waits while repeat is on.
+- Skipping through songs quickly doesn't lag anymore. Each skip shows up right away, and only the song you land on gets opened. Before, every song on the way was opened first, and songs on a server even started downloading.
 
 ## 0.3.0, 2026-11-30
 
