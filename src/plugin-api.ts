@@ -157,7 +157,7 @@ export interface PluginContext {
      */
     onListened(fn: (track: Track, playedAt: number) => void): void;
   };
-  /** Measuring how songs sound. The app does the work and fills in `Track.bpm`. */
+  /** Measuring how songs sound. The app does the work and fills in `Track.bpm`, `grit`, `punch` and `density`. */
   analysis: {
     /** Measure the songs that haven't been yet, in the background. */
     start(): Promise<void>;

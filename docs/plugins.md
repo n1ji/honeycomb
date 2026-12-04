@@ -53,7 +53,7 @@ export function deactivate() {}
 - `library`: the tracks (`tracks({ listed: true })` leaves out the Inbox and hidden libraries), `match()` to find library tracks for tracks from another service (same artist and title, similar length; version notes like "- 2011 Remaster" and "(feat. …)" are ignored), `onChange()`, and `setLoved()` / `onLoved()` to set and follow loved songs (`onLoved` fires for changes made in Honeycomb, not for the plugin's own `setLoved`).
 - `playlists`: list, create, replace tracks, show.
 - `player`: play or queue tracks, `queue()` / `onQueue()` to read the queue and hear when it changes, and `onNowPlaying()` / `onListened()` to follow what's playing. A song counts as listened to once half of it or 4 minutes have been heard, for songs over 30 seconds (Last.fm's rule), and fires once per play.
-- `analysis`: `start()` / `stop()` have Honeycomb measure the songs' tempo in the background (it ends up in `track.bpm`), and `onProgress()` follows along.
+- `analysis`: `start()` / `stop()` have Honeycomb measure the songs in the background: tempo in `track.bpm`, and `grit` (distortion), `punch` (how hard the hits land) and `density` (how full the sound is) from 0 to 100, and `onProgress()` follows along.
 - `http.request(url, { method, headers, body })`: the plugin's only way to the internet, and only to the manifest's `hosts`. Pass an object as `body` to send a form.
 - `settings` (plain strings; `get` answers straight away) and `secrets` (tokens, kept in the system keychain, not in `library.db`), both private to the plugin.
 - `openUrl()` and `waitForRedirect(port, path)` for OAuth: open the provider's sign-in page with `redirect_uri=http://127.0.0.1:<port><path>`, and `waitForRedirect` resolves with the redirect's query parameters.

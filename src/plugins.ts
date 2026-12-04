@@ -166,11 +166,13 @@ function follow() {
     last = q;
     if (!same) each("queue");
   });
-  void listen<AnalysisProgress & { measured: [number, number | null][] }>("analysis-progress", (e) => {
+  type N = number | null;
+  void listen<AnalysisProgress & { measured: [number, N, N, N, N][] }>("analysis-progress", (e) => {
     const { measured, ...progress } = e.payload;
-    const changed = measured.flatMap(([id, bpm]) => {
+    const changed = measured.flatMap(([id, bpm, grit, punch, density]) => {
       const t = store.tracks.get(id);
-      return t && t.bpm !== bpm ? [{ ...t, bpm }] : [];
+      const same = t && t.bpm === bpm && t.grit === grit && t.punch === punch && t.density === density;
+      return t && !same ? [{ ...t, bpm, grit, punch, density }] : [];
     });
     if (changed.length) store.updateTracks(changed);
     each("analysis", { progress });

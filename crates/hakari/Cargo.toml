@@ -1,7 +1,7 @@
 [package]
 name = "hakari"
 version = "0.1.0"
-description = "Measures how a song sounds. Starts with its tempo."
+description = "Measures how a song sounds: tempo, grit, punch and density."
 authors = ["n1ji"]
 license = "GPL-3.0-or-later"
 edition = "2024"

@@ -31,6 +31,10 @@ export interface Track {
   bitDepth: number | null;
   /** Measured tempo; null until the Sound analysis plugin got to it, or with no steady beat. */
   bpm: number | null;
+  /** 0-100, from the Sound analysis plugin. */
+  grit: number | null;
+  punch: number | null;
+  density: number | null;
 }
 
 /** A Subsonic or OpenSubsonic server the library mirrors. */

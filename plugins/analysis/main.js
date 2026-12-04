@@ -41,7 +41,7 @@ export async function activate(c) {
       h(
         "p",
         { class: "muted" },
-        "Songs are measured in the background. For server songs, a small minute from the middle of each is downloaded (about half a megabyte), after the songs on this computer. Right-click the column headers to show BPM.",
+        "Songs are measured in the background. For server songs, a small minute from the middle of each is downloaded (about half a megabyte), after the songs on this computer. Right-click the column headers to show BPM, Grit, Punch and Density.",
       ),
     );
     draws.add(draw);

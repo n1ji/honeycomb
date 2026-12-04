@@ -104,6 +104,9 @@ pub fn read_track_with(path: &Path, has_folder_art: &dyn Fn(&Path) -> bool) -> R
             album_peak: number(&text(ItemKey::ReplayGainAlbumPeak)).filter(|p| *p > 0.0),
         },
         bpm: None,
+        grit: None,
+        punch: None,
+        density: None,
     })
 }
 

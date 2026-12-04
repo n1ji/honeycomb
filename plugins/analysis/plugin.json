@@ -2,7 +2,7 @@
   "id": "analysis",
   "name": "Sound analysis",
   "version": "1.0.0",
-  "description": "Works out the tempo of your songs, on your computer.",
+  "description": "Works out the tempo, grit, punch and density of your songs, on your computer.",
   "main": "main.js",
   "apiVersion": 2
 }

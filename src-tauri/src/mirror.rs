@@ -468,6 +468,9 @@ fn to_track(source: i64, s: &Song) -> Track {
         bit_depth: s.bit_depth.filter(|b| *b > 0),
         rg: Default::default(),
         bpm: None,
+        grit: None,
+        punch: None,
+        density: None,
     }
 }
 

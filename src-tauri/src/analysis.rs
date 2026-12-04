@@ -43,7 +43,8 @@ struct Progress {
     done: usize,
     total: usize,
     running: bool,
-    measured: Vec<(i64, Option<f32>)>,
+    /// Track id, bpm, grit, punch, density.
+    measured: Vec<(i64, Option<f32>, Option<f32>, Option<f32>, Option<f32>)>,
 }
 
 /// Measure what hasn't been measured yet.
@@ -89,7 +90,7 @@ fn run(app: &AppHandle, db_path: &Path) -> Result<()> {
             break;
         }
         p.done += 1;
-        let bpm = match &job.file {
+        let sound = match &job.file {
             // A drive that isn't plugged in: try again another time.
             Some(f) if !f.is_file() => None,
             Some(f) => Some(measure(f, job.duration)),
@@ -107,14 +108,19 @@ fn run(app: &AppHandle, db_path: &Path) -> Result<()> {
                 }
             },
         };
-        if let Some(bpm) = bpm {
+        if let Some(sound) = sound {
+            let (bpm, grit, punch, density) = match sound {
+                Some(s) => (s.bpm, Some(s.grit), Some(s.punch), Some(s.density)),
+                None => (None, None, None, None),
+            };
             // The song may have left the library in the meantime.
             let saved = conn.execute(
-                "INSERT OR REPLACE INTO analysis (track_id, version, mtime, bpm) SELECT id, ?2, ?3, ?4 FROM tracks WHERE id = ?1",
-                params![job.id, hakari::VERSION, job.mtime, bpm],
+                "INSERT OR REPLACE INTO analysis (track_id, version, mtime, bpm, grit, punch, density)
+                 SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM tracks WHERE id = ?1",
+                params![job.id, hakari::VERSION, job.mtime, bpm, grit, punch, density],
             )?;
             if saved > 0 {
-                p.measured.push((job.id, bpm));
+                p.measured.push((job.id, bpm, grit, punch, density));
             }
         }
         if shown.elapsed() > SHOW_EVERY {
@@ -149,7 +155,7 @@ fn jobs(conn: &Connection) -> Result<Vec<Job>> {
     Ok(out)
 }
 
-fn measure(file: &Path, duration: f64) -> Option<f32> {
+fn measure(file: &Path, duration: f64) -> Option<hakari::Sound> {
     // Decoders for unusual files have been known to panic.
     catch_unwind(AssertUnwindSafe(|| {
         let mut src = Source::open(&file.to_string_lossy()).ok()?;
@@ -166,7 +172,7 @@ fn measure(file: &Path, duration: f64) -> Option<f32> {
                 break;
             }
         }
-        hakari::bpm(&mono, rate.max(1))
+        hakari::measure(&mono, rate.max(1))
     }))
     .ok()
     .flatten()
@@ -188,26 +194,26 @@ mod tests {
         .unwrap();
         let ids = || jobs(&conn).unwrap().iter().map(|j| j.id).collect::<Vec<_>>();
         assert_eq!(ids(), [1, 2], "the Inbox waits");
-        conn.execute("INSERT INTO analysis VALUES (1, ?1, 5, 120.5), (2, ?1, 5, NULL)", [hakari::VERSION]).unwrap();
+        conn.execute("INSERT INTO analysis VALUES (1, ?1, 5, 120.5, 80, 60, 70), (2, ?1, 5, NULL, 10, 20, 30)", [hakari::VERSION]).unwrap();
         assert!(ids().is_empty());
-        assert_eq!(db::track_by_id(&conn, 1).unwrap().unwrap().bpm, Some(120.5));
+        let t = db::track_by_id(&conn, 1).unwrap().unwrap();
+        assert_eq!((t.bpm, t.grit, t.punch, t.density), (Some(120.5), Some(80.0), Some(60.0), Some(70.0)));
         conn.execute("UPDATE tracks SET mtime = 6 WHERE id = 2", []).unwrap();
         assert_eq!(ids(), [2]);
         let rules = serde_json::from_str(r#"{"match":"all","rules":[{"field":"bpm","op":"gt","value":"120"}],"sortBy":"bpm","desc":false,"limit":null}"#).unwrap();
         assert_eq!(crate::smart::evaluate(&conn, &rules).unwrap(), [1]);
     }
 
-    /// Prints the tempo of real files, one path per line in the list:
-    /// `HONEYCOMB_BPM_LIST=files.txt cargo test --release --lib bpm_of_real_files -- --ignored --nocapture`
+    /// Prints what Hakari hears in real files, one path per line in the list:
+    /// `HONEYCOMB_SOUND_LIST=files.txt cargo test --release --lib sound_of_real_files -- --ignored --nocapture`
     #[test]
     #[ignore]
-    fn bpm_of_real_files() {
-        let Ok(list) = std::env::var("HONEYCOMB_BPM_LIST") else { return };
+    fn sound_of_real_files() {
+        let Ok(list) = std::env::var("HONEYCOMB_SOUND_LIST") else { return };
         for f in std::fs::read_to_string(list).unwrap().lines() {
             let t = Instant::now();
             let secs = crate::meta::read_track(Path::new(f)).map(|t| t.duration).unwrap_or(0.0);
-            let bpm = measure(Path::new(f), secs);
-            println!("{:>6} {:>4} ms  {}", bpm.map_or("-".into(), |b| format!("{b:.1}")), t.elapsed().as_millis(), f.rsplit('/').next().unwrap());
+            println!("{}  {:>4} ms  {}", show(measure(Path::new(f), secs)), t.elapsed().as_millis(), f.rsplit('/').next().unwrap());
         }
     }
 
@@ -233,8 +239,12 @@ mod tests {
             mirror::fetch_slice(&conn, job.id, (job.duration - LISTEN_SECS) / 2.0, LISTEN_SECS, &slice).unwrap();
             let kb = std::fs::metadata(&slice).unwrap().len() / 1024;
             let title = db::track_by_id(&conn, job.id).unwrap().unwrap().title;
-            println!("{:>6} {kb:>4} KB  {title}", measure(&slice, LISTEN_SECS).map_or("-".into(), |b| format!("{b:.1}")));
+            println!("{}  {kb:>4} KB  {title}", show(measure(&slice, LISTEN_SECS)));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn show(s: Option<hakari::Sound>) -> String {
+        s.map_or("-".into(), |s| format!("{:>6} grit {:>3} punch {:>3} density {:>3}", s.bpm.map_or("-".into(), |b| format!("{b:.1}")), s.grit, s.punch, s.density))
     }
 }

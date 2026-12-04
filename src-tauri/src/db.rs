@@ -9,7 +9,8 @@ pub const TRACK_COLS: &str = "id, path, title, artist, album_artist, album, genr
      year, track_no, disc_no, duration, bitrate, sample_rate, format, rating, play_count, \
      last_played, date_added, mtime, has_art, loved, inbox, bit_depth, \
      rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, \
-     (SELECT bpm FROM analysis WHERE track_id = tracks.id)";
+     (SELECT bpm FROM analysis WHERE track_id = tracks.id), (SELECT grit FROM analysis WHERE track_id = tracks.id), \
+     (SELECT punch FROM analysis WHERE track_id = tracks.id), (SELECT density FROM analysis WHERE track_id = tracks.id)";
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -86,14 +87,21 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             reason TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_listens_track ON listens(track_id);
-        -- What Hakari measured. bpm NULL means there's no steady beat, or the file can't be decoded.
+        -- What Hakari measured. All NULL when the file can't be decoded; bpm NULL alone means there's no steady beat.
         CREATE TABLE IF NOT EXISTS analysis (
             track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
             version INTEGER NOT NULL,
             mtime INTEGER NOT NULL,
-            bpm REAL
+            bpm REAL,
+            grit REAL,
+            punch REAL,
+            density REAL
         );",
     )?;
+    // Tables made by test builds before grit, punch and density.
+    if conn.prepare("SELECT grit FROM analysis LIMIT 0").is_err() {
+        conn.execute_batch("ALTER TABLE analysis ADD COLUMN grit REAL; ALTER TABLE analysis ADD COLUMN punch REAL; ALTER TABLE analysis ADD COLUMN density REAL;")?;
+    }
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < SCHEMA_VERSION {
         backup_before_upgrade(conn, version)?;
@@ -202,6 +210,9 @@ pub fn row_to_track(row: &Row) -> rusqlite::Result<Track> {
             album_peak: row.get(28)?,
         },
         bpm: row.get(29)?,
+        grit: row.get(30)?,
+        punch: row.get(31)?,
+        density: row.get(32)?,
     })
 }
 
