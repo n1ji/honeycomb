@@ -5,6 +5,7 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, types::Value};
 
 use crate::models::{SmartRule, SmartRules, now_secs};
+use crate::stats::{EARLY_SKIP_COUNT_SQL, IS_EARLY_SKIP, IS_SKIP, SKIP_COUNT_SQL};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -31,6 +32,8 @@ fn column(field: &str) -> Option<(&'static str, Kind)> {
         "rating" => ("rating", Kind::Num),
         "loved" => ("loved", Kind::Num),
         "playCount" => ("play_count", Kind::Num),
+        "skipCount" => (SKIP_COUNT_SQL, Kind::Num),
+        "earlySkipCount" => (EARLY_SKIP_COUNT_SQL, Kind::Num),
         "bitrate" => ("bitrate", Kind::Num),
         "bitDepth" => ("bit_depth", Kind::Num),
         "bpm" => ("(SELECT bpm FROM analysis WHERE track_id = tracks.id)", Kind::Num),
@@ -75,24 +78,37 @@ fn compile_rule(rule: &SmartRule, params: &mut Vec<Value>) -> Result<String> {
             if col == "rating" {
                 n *= 2.0;
             }
-            params.push(Value::Real(n));
-            let cmp = match op {
-                "is" => "=",
-                "isNot" => "<>",
-                "gt" => ">",
-                "lt" => "<",
-                _ => bail!("bad operator {op} for {}", rule.field),
-            };
-            format!("IFNULL({col}, 0) {cmp} ?")
+            // Fast path for 100k tracks: aggregate `listens` once instead of
+            // running a correlated subquery per track.
+            if op == "gt" && n >= 0.0 && matches!(rule.field.as_str(), "skipCount" | "earlySkipCount") {
+                let pred = if rule.field == "earlySkipCount" { IS_EARLY_SKIP } else { IS_SKIP };
+                params.push(Value::Real(n));
+                format!("tracks.id IN (SELECT listens.track_id FROM listens WHERE {pred} GROUP BY listens.track_id HAVING COUNT(*) > ?)")
+            } else {
+                params.push(Value::Real(n));
+                let cmp = match op {
+                    "is" => "=",
+                    "isNot" => "<>",
+                    "gt" => ">",
+                    "lt" => "<",
+                    _ => bail!("bad operator {op} for {}", rule.field),
+                };
+                format!("IFNULL({col}, 0) {cmp} ?")
+            }
         }
         (Kind::Date, op) => {
-            let days: f64 = v.parse().unwrap_or(0.0);
-            let since = now_secs() - (days * 86400.0) as i64;
+            let amount: f64 = v.parse().unwrap_or(0.0);
+            let secs = match op {
+                "inLast" | "notInLast" => amount * 86400.0,
+                "inLastMonths" | "notInLastMonths" => amount * 30.0 * 86400.0,
+                _ => bail!("bad operator {op} for {}", rule.field),
+            };
+            let since = now_secs().saturating_sub(secs as i64);
             params.push(Value::Integer(since));
             match op {
-                "inLast" => format!("IFNULL({col}, 0) >= ?"),
-                "notInLast" => format!("IFNULL({col}, 0) < ?"),
-                _ => bail!("bad operator {op} for {}", rule.field),
+                "inLast" | "inLastMonths" => format!("({col} IS NOT NULL AND {col} >= ?)"),
+                "notInLast" | "notInLastMonths" => format!("({col} IS NULL OR {col} < ?)"),
+                _ => unreachable!(),
             }
         }
         (_, op) => bail!("bad operator {op} for {}", rule.field),
@@ -211,5 +227,47 @@ mod tests {
         // Unknown fields are rejected rather than interpolated into SQL.
         assert!(evaluate(&conn, &rules("all", &[("title; DROP TABLE tracks", "is", "x")])).is_err());
         assert!(evaluate(&conn, &rules("all", &[("year", "contains", "1")])).is_err());
+    }
+
+    #[test]
+    fn skip_rules_and_months() {
+        let conn = lib();
+        let id_of = |p: &str| db::track_id_by_path(&conn, p).unwrap().unwrap();
+        let (a, b, c, d) = (id_of("a"), id_of("b"), id_of("c"), id_of("d"));
+        let log = |id: &str, tid: i64, dur: f64, heard: f64, reason: &str| {
+            conn.execute(
+                "INSERT INTO listens (id, track_id, started_at, ended_at, position, duration, heard, reason)
+                 VALUES (?1, ?2, 1000, 1000, ?4, ?3, ?4, ?5)",
+                rusqlite::params![id, tid, dur, heard, reason],
+            )
+            .unwrap();
+        };
+        // a: 2 skips (1 early at 10s, 1 late at 50s)
+        log("s1", a, 200.0, 10.0, "next");
+        log("s2", a, 200.0, 50.0, "jump");
+        // b: 40s track heard 25s (>= 50% threshold) -> play, NOT a skip or early skip
+        log("s3", b, 40.0, 25.0, "next");
+        // c: 0.5s track skipped at 0s -> early skip
+        log("s4", c, 0.5, 0.0, "next");
+        // d: stopped at 5s -> not a skip
+        log("s5", d, 200.0, 5.0, "stopped");
+
+        assert_eq!(titles(&conn, &rules("all", &[("skipCount", "gt", "0")])), ["a", "c"]);
+        assert_eq!(titles(&conn, &rules("all", &[("skipCount", "gt", "1")])), ["a"]);
+        assert_eq!(titles(&conn, &rules("all", &[("skipCount", "is", "0")])), ["b", "d"]);
+        assert_eq!(titles(&conn, &rules("all", &[("earlySkipCount", "gt", "0")])), ["a", "c"]);
+        assert_eq!(titles(&conn, &rules("all", &[("earlySkipCount", "is", "1")])), ["a", "c"]);
+        let mut sorted = rules("all", &[("skipCount", "gt", "0")]);
+        sorted.sort_by = Some("skipCount".into());
+        sorted.sort_desc = true;
+        assert_eq!(titles(&conn, &sorted), ["a", "c"]);
+
+        // Months + NULL last_played handling (including huge month counts).
+        let now = now_secs();
+        conn.execute("UPDATE tracks SET last_played = ?2 WHERE id = ?1", rusqlite::params![a, now - 10 * 86400]).unwrap();
+        conn.execute("UPDATE tracks SET last_played = ?2 WHERE id = ?1", rusqlite::params![b, now - 90 * 86400]).unwrap();
+        assert_eq!(titles(&conn, &rules("all", &[("lastPlayed", "inLastMonths", "1")])), ["a"]);
+        assert_eq!(titles(&conn, &rules("all", &[("lastPlayed", "notInLastMonths", "2")])), ["b", "c", "d"]);
+        assert_eq!(titles(&conn, &rules("all", &[("lastPlayed", "inLastMonths", "999999")])), ["a", "b"]);
     }
 }

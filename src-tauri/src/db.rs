@@ -87,6 +87,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             reason TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_listens_track ON listens(track_id);
+        CREATE INDEX IF NOT EXISTS idx_listens_started ON listens(started_at);
         -- What Hakari measured. All NULL when the file can't be decoded; bpm NULL alone means there's no steady beat.
         CREATE TABLE IF NOT EXISTS analysis (
             track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,

@@ -17,6 +17,7 @@ mod secrets;
 mod servers;
 mod smart;
 mod smoke;
+mod stats;
 mod stream;
 mod subsonic;
 mod sync;

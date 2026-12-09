@@ -19,6 +19,8 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "rating", label: "Rating (stars, 3.5 = ★★★½)", kind: "num" },
   { key: "loved", label: "Loved (1 = yes, 0 = no)", kind: "num" },
   { key: "playCount", label: "Play count", kind: "num" },
+  { key: "skipCount", label: "Skip count (needs listening history)", kind: "num" },
+  { key: "earlySkipCount", label: "Skipped in first 30s (needs listening history)", kind: "num" },
   { key: "duration", label: "Length (seconds)", kind: "num" },
   { key: "bitrate", label: "Bitrate (kbps)", kind: "num" },
   { key: "bitDepth", label: "Bit depth", kind: "num" },
@@ -47,6 +49,8 @@ const OPS: Record<Kind, { key: string; label: string }[]> = {
   date: [
     { key: "inLast", label: "in the last (days)" },
     { key: "notInLast", label: "not in the last (days)" },
+    { key: "inLastMonths", label: "in the last (months)" },
+    { key: "notInLastMonths", label: "not in the last (months)" },
   ],
 };
 
@@ -68,10 +72,22 @@ export function openSmartEditor(existing?: Playlist) {
   const m = modal(existing ? `Edit ${existing.name}` : "New smart playlist", { wide: true });
   const name = h("input", { type: "text", class: "input", value: existing?.name ?? "New smart playlist" });
   const list = h("div", { class: "rules" });
+  const skipHint = h(
+    "p",
+    { class: "muted" },
+    "Skip rules use Listening history (turn it on in Settings → Listening history).",
+  );
   const count = h("span", { class: "muted" });
+
+  const updateSkipHint = () => {
+    const isSkipField = (f: string | null | undefined) => f === "skipCount" || f === "earlySkipCount";
+    const usesSkips = rules.rules.some((r) => isSkipField(r.field)) || isSkipField(rules.sortBy);
+    skipHint.style.display = usesSkips && store.settings.listenLog !== "on" ? "" : "none";
+  };
 
   let previewTimer = 0;
   const preview = () => {
+    updateSkipHint();
     clearTimeout(previewTimer);
     previewTimer = window.setTimeout(async () => {
       try {
@@ -162,9 +178,13 @@ export function openSmartEditor(existing?: Playlist) {
       h("span", {}, "Limit to"),
       limit,
       h("span", {}, "tracks, sorted by"),
-      select(sortOptions, rules.sortBy ?? "", (v) => (rules.sortBy = v || null)),
+      select(sortOptions, rules.sortBy ?? "", (v) => {
+        rules.sortBy = v || null;
+        updateSkipHint();
+      }),
       h("label", { class: "check" }, desc, "descending"),
     ),
+    skipHint,
     count,
   );
 
