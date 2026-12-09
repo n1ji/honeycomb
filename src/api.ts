@@ -248,6 +248,49 @@ export interface Lyrics {
   lines: { time: number | null; text: string }[];
 }
 
+export type StatsRange = "week" | "month" | "year" | "all";
+
+export interface RankedArtist {
+  artist: string;
+  plays: number;
+  seconds: number;
+  artTrackId: number | null;
+}
+
+export interface RankedAlbum {
+  album: string;
+  artist: string;
+  plays: number;
+  seconds: number;
+  artTrackId: number | null;
+}
+
+export interface RankedTrack {
+  trackId: number;
+  title: string;
+  artist: string;
+  album: string;
+  plays: number;
+  skips: number;
+  seconds: number;
+}
+
+export interface ListeningStats {
+  loggingEnabled: boolean;
+  totalRecorded: number;
+  range: StatsRange;
+  totalSeconds: number;
+  plays: number;
+  skips: number;
+  earlySkips: number;
+  skipRate: number;
+  uniqueTracks: number;
+  topArtists: RankedArtist[];
+  topAlbums: RankedAlbum[];
+  topTracks: RankedTrack[];
+  mostSkipped: RankedTrack[];
+}
+
 export const api = {
   /** The whole library. It arrives as field names plus one array per track (much smaller than objects). */
   getTracks: async () => {
@@ -279,6 +322,7 @@ export const api = {
   /** Songs in the listening history (what was played and how it ended). */
   listenCount: () => invoke<number>("listen_count"),
   clearListens: () => invoke<void>("clear_listens"),
+  listeningStats: (range: StatsRange) => invoke<ListeningStats>("get_listening_stats", { range }),
   editTags: (ids: number[], edit: TagEdit) => invoke<Track[]>("edit_tags", { ids, edit }),
 
   getSettings: () => invoke<Record<string, string>>("get_settings"),

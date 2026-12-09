@@ -8,6 +8,7 @@ import { openSettings } from "./settings";
 import { openSmartEditor } from "./smarteditor";
 import { saveSetting } from "./layout";
 import { openHealth } from "./health";
+import { openStats } from "./stats";
 import { openSync, syncLabel } from "./sync";
 import { mountUpdateBulb } from "./update";
 
@@ -149,6 +150,7 @@ export function mountSidebar() {
         if (queueLen) el.append(h("span", { class: "badge" }, String(queueLen)));
       }),
       h("div", { class: "nav-item", onclick: () => openHealth() }, h("span", { class: "nav-icon" }, "✚"), h("span", { class: "nav-label" }, "Library health")),
+      h("div", { class: "nav-item", onclick: () => openStats() }, h("span", { class: "nav-icon" }, "◔"), h("span", { class: "nav-label" }, "Listening stats")),
     );
   };
 

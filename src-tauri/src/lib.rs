@@ -216,6 +216,11 @@ fn clear_listens(state: State<AppState>) -> CmdResult<()> {
 }
 
 #[tauri::command(async)]
+fn get_listening_stats(state: State<AppState>, range: String) -> CmdResult<stats::ListeningStats> {
+    stats::compute(&state.conn(), &range).map_err(err)
+}
+
+#[tauri::command(async)]
 fn edit_tags(state: State<AppState>, ids: Vec<i64>, edit: TagEdit) -> CmdResult<Vec<Track>> {
     let tracks = db::tracks_by_ids(&state.conn(), &ids).map_err(err)?;
     let mut updated = Vec::new();
@@ -899,6 +904,7 @@ pub fn run() {
             unignore_files,
             listen_count,
             clear_listens,
+            get_listening_stats,
             edit_tags,
             get_settings,
             set_setting,

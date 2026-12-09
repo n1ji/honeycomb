@@ -10,6 +10,7 @@ import { MenuItem, openMenu, SEP } from "./menu";
 import { mode, modeSwitch, nowView, setMode } from "./mode";
 import { openSettings } from "./settings";
 import { openLibrariesMenu } from "./sidebar";
+import { openStats } from "./stats";
 import { openSync, syncLabel } from "./sync";
 import { offlineMark } from "./tracklist";
 import { vgrid, VGrid } from "./vgrid";
@@ -72,6 +73,19 @@ export function mountListening() {
       status,
       search,
       libsBtn,
+      h(
+        "button",
+        {
+          class: "icon-btn",
+          title: "Listening stats",
+          onclick: () =>
+            openStats({
+              artist: (name) => show({ kind: "artist", name }),
+              album: (artist, album) => show({ kind: "album", key: `${album}\u0000${artist}` }),
+            }),
+        },
+        h("span", { class: "ic" }, "◔"),
+      ),
       h("button", { class: "icon-btn", title: "Sync to a player or flash drive", onclick: () => openSync() }, h("span", { class: "ic" }, "⇅"), syncLabel()),
       h("button", { class: "icon-btn", title: "Settings", onclick: () => openSettings() }, h("span", { class: "ic" }, "⚙")),
       modeSwitch(),
