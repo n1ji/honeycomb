@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -18,16 +19,38 @@ struct Progress {
     have: u64,
     total: Option<u64>,
     done: bool,
+    renamed: bool,
     error: Option<String>,
 }
 
 pub struct Download {
     part: PathBuf,
+    dest: PathBuf,
     state: Mutex<Progress>,
     cv: Condvar,
 }
 
+impl Drop for Download {
+    fn drop(&mut self) {
+        let st = self.lock();
+        if st.done && !st.renamed {
+            // On Windows, renaming while a Reader still holds `.part` open fails;
+            // finish the rename once the last Reader has closed its handle.
+            let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.dest.exists() {
+                let _ = fs::rename(&self.part, &self.dest);
+            } else {
+                let _ = fs::remove_file(&self.part);
+            }
+            if active.get(&self.dest).is_some_and(|w| w.strong_count() == 0) {
+                active.remove(&self.dest);
+            }
+        }
+    }
+}
+
 static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, Weak<Download>>>> = LazyLock::new(Default::default);
+static NEXT_PART: AtomicU64 = AtomicU64::new(1);
 
 impl Download {
     fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
@@ -77,8 +100,15 @@ pub fn open(cache: &Path, request: impl FnOnce() -> ureq::Request) -> io::Result
     }
     let dl = start(cache, request)?;
     drop(dl.wait(|p| p.started)?);
-    let file = File::open(&dl.part)?;
-    Ok(Opened::Stream(Reader { dl, file, pos: 0 }))
+    match File::open(&dl.part) {
+        Ok(file) => Ok(Opened::Stream(Reader { file, dl, pos: 0 })),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let f = File::open(cache)?;
+            let _ = f.set_modified(SystemTime::now());
+            Ok(Opened::File(f))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub fn prefetch(cache: &Path, request: impl FnOnce() -> ureq::Request) {
@@ -95,26 +125,39 @@ fn start(cache: &Path, request: impl FnOnce() -> ureq::Request) -> io::Result<Ar
     if let Some(dir) = cache.parent() {
         fs::create_dir_all(dir)?;
     }
+    let id = NEXT_PART.fetch_add(1, Ordering::Relaxed);
     let mut part = cache.as_os_str().to_owned();
-    part.push(".part");
+    part.push(format!(".{id}.part"));
     let part = PathBuf::from(part);
     let out = File::create(&part)?;
-    let dl = Arc::new(Download { part, state: Mutex::default(), cv: Condvar::new() });
+    let dl = Arc::new(Download { part, dest: cache.to_path_buf(), state: Mutex::default(), cv: Condvar::new() });
     active.retain(|_, w| w.strong_count() > 0);
     active.insert(cache.to_path_buf(), Arc::downgrade(&dl));
     let req = request();
     let (dl2, dest) = (dl.clone(), cache.to_path_buf());
     std::thread::spawn(move || {
-        if let Err(e) = fetch(&dl2, req, out, &dest) {
-            let _ = fs::remove_file(&dl2.part);
-            dl2.update(|p| p.error = Some(e));
+        let remove_self = |dest: &Path, dl: &Arc<Download>| {
+            let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if active.get(dest).is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(dl))) {
+                active.remove(dest);
+            }
+        };
+        match fetch(&dl2, req, out) {
+            Ok(true) => remove_self(&dest, &dl2),
+            Ok(false) => {
+                // Leave the Weak entry in ACTIVE until the last Reader drops and renames `.part`.
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&dl2.part);
+                dl2.update(|p| p.error = Some(e));
+                remove_self(&dest, &dl2);
+            }
         }
-        ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&dest);
     });
     Ok(dl)
 }
 
-fn fetch(dl: &Download, req: ureq::Request, mut out: File, dest: &Path) -> Result<(), String> {
+fn fetch(dl: &Download, req: ureq::Request, mut out: File) -> Result<bool, String> {
     let resp = req.call().map_err(|e| crate::subsonic::describe(&e))?;
     if resp.content_type().contains("json") || resp.content_type().contains("xml") {
         // Subsonic reports errors as a 200 with a JSON body.
@@ -138,22 +181,25 @@ fn fetch(dl: &Download, req: ureq::Request, mut out: File, dest: &Path) -> Resul
         dl.update(|p| p.have += n as u64);
     }
     out.flush().map_err(|e| e.to_string())?;
+    drop(out);
     let have = dl.lock().have;
     if total.is_some_and(|t| t != have) {
         return Err(format!("The download stopped at {have} of {} bytes", total.unwrap_or(0)));
     }
-    fs::rename(&dl.part, dest).map_err(|e| e.to_string())?;
+    let renamed = fs::rename(&dl.part, &dl.dest).is_ok();
     dl.update(|p| {
         p.done = true;
+        p.renamed = renamed;
         p.total = Some(have);
     });
-    Ok(())
+    Ok(renamed)
 }
 
 /// Reads a download in progress, waiting for bytes that aren't in yet.
 pub struct Reader {
-    dl: Arc<Download>,
+    // Dropped before `dl` so the file handle closes before `Download::drop` renames `.part`.
     file: File,
+    dl: Arc<Download>,
     pos: u64,
 }
 
@@ -331,6 +377,39 @@ mod tests {
         trim(&dir, 250);
         assert!(!dir.join("old.mp3").exists());
         assert!(dir.join("mid.mp3").exists() && dir.join("new.mp3").exists());
+    }
+
+    #[test]
+    fn deferred_rename_completes_when_last_reader_drops() {
+        let dir = tempdir("stream-deferred");
+        let cache = dir.join("song.flac");
+        let part = dir.join("song.flac.part");
+        let body = b"complete audio payload";
+        fs::write(&part, body).unwrap();
+        let dl = Arc::new(Download {
+            part: part.clone(),
+            dest: cache.clone(),
+            state: Mutex::new(Progress {
+                started: true,
+                have: body.len() as u64,
+                total: Some(body.len() as u64),
+                done: true,
+                renamed: false,
+                error: None,
+            }),
+            cv: Condvar::new(),
+        });
+        {
+            let mut r = Reader { file: File::open(&part).unwrap(), dl: dl.clone(), pos: 0 };
+            drop(dl);
+            let mut got = Vec::new();
+            r.read_to_end(&mut got).unwrap();
+            assert_eq!(got, body);
+            assert!(!cache.exists(), "still waiting for Reader to drop");
+        }
+        assert!(cache.is_file(), "Download::drop finished the rename");
+        assert_eq!(fs::read(&cache).unwrap(), body);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn tempdir(name: &str) -> PathBuf {

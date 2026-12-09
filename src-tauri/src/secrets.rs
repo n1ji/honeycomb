@@ -62,11 +62,12 @@ mod store {
 /// thread, so each gets its own empty store.
 #[cfg(test)]
 mod store {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     thread_local! {
         static STORE: RefCell<HashMap<(String, String), String>> = RefCell::new(HashMap::new());
+        pub static FAIL_SET: Cell<bool> = const { Cell::new(false) };
     }
 
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
@@ -74,6 +75,9 @@ mod store {
     }
 
     pub fn set(service: &str, account: &str, value: &str) -> Result<(), String> {
+        if FAIL_SET.with(Cell::get) {
+            return Err("keychain locked".into());
+        }
         STORE.with(|s| s.borrow_mut().insert((service.into(), account.into()), value.into()));
         Ok(())
     }
@@ -121,19 +125,29 @@ fn with_vault<R>(f: impl FnOnce(&mut Vault) -> R) -> Result<R, String> {
     })
 }
 
-fn save(v: &Vault) -> Result<(), String> {
-    let json = serde_json::to_string(&v.logins).map_err(|e| e.to_string())?;
+fn save_map(logins: &HashMap<String, String>) -> Result<(), String> {
+    let json = serde_json::to_string(logins).map_err(|e| e.to_string())?;
     store::set(service(), VAULT, &json)
 }
 
 /// A login from an entry of its own (older builds), moved into the shared one.
 fn take_old_entry(v: &mut Vault, account: &str) -> Option<String> {
-    if !v.checked.insert(account.to_string()) {
+    if v.checked.contains(account) {
         return None;
     }
-    let old = store::get(service(), account).ok().flatten()?;
-    v.logins.insert(account.to_string(), old.clone());
-    if save(v).is_ok() {
+    let old = match store::get(service(), account) {
+        Ok(Some(old)) => old,
+        Ok(None) => {
+            v.checked.insert(account.to_string());
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let mut next = v.logins.clone();
+    next.insert(account.to_string(), old.clone());
+    if save_map(&next).is_ok() {
+        v.logins = next;
+        v.checked.insert(account.to_string());
         let _ = store::delete(service(), account);
     }
     Some(old)
@@ -164,9 +178,12 @@ pub fn get(conn: &Connection, key: &str) -> Option<String> {
 
 pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     with_vault(|v| {
-        v.logins.insert(account(key).to_string(), value.to_string());
+        let mut next = v.logins.clone();
+        next.insert(account(key).to_string(), value.to_string());
+        save_map(&next)?;
+        v.logins = next;
         v.checked.insert(account(key).to_string());
-        save(v)
+        Ok(())
     })
     .and_then(|r| r)
     .map_err(|e| format!("Couldn't save the login in the system keychain: {e}"))?;
@@ -176,9 +193,15 @@ pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
 pub fn delete(conn: &Connection, key: &str) -> Result<(), String> {
     // Signing out still forgets the database copy if the store can't be reached.
     let stored = with_vault(|v| {
-        v.checked.insert(account(key).to_string());
         let _ = store::delete(service(), account(key));
-        if v.logins.remove(account(key)).is_some() { save(v) } else { Ok(()) }
+        if v.logins.contains_key(account(key)) {
+            let mut next = v.logins.clone();
+            next.remove(account(key));
+            save_map(&next)?;
+            v.logins = next;
+        }
+        v.checked.insert(account(key).to_string());
+        Ok(())
     })
     .and_then(|r| r);
     remove_legacy_row(conn, key).map_err(|e| e.to_string())?;
@@ -200,8 +223,11 @@ pub fn migrate(conn: &Connection) {
             Ok(())
         } else {
             with_vault(|v| {
-                v.logins.insert(account(&key).to_string(), value.clone());
-                save(v)
+                let mut next = v.logins.clone();
+                next.insert(account(&key).to_string(), value.clone());
+                save_map(&next)?;
+                v.logins = next;
+                Ok(())
             })
             .and_then(|r| r)
         };
@@ -265,5 +291,23 @@ mod tests {
         // Signing out removes it either way.
         delete(&conn, "secret.plugin.x.token").unwrap();
         assert_eq!(get(&conn, "secret.plugin.x.token"), None);
+    }
+
+    #[test]
+    fn failed_keychain_writes_do_not_poison_the_cache() {
+        let conn = library();
+        set(&conn, "secret.plugin.demo.token", "good").unwrap();
+        store::FAIL_SET.with(|f| f.set(true));
+        assert!(set(&conn, "secret.plugin.demo.token", "unsaved").is_err());
+        assert_eq!(get(&conn, "secret.plugin.demo.token").as_deref(), Some("good"));
+        assert!(delete(&conn, "secret.plugin.demo.token").is_err());
+        assert_eq!(get(&conn, "secret.plugin.demo.token").as_deref(), Some("good"));
+        // A legacy per-account entry stays readable across retries if migration save fails.
+        store::FAIL_SET.with(|f| f.set(false));
+        store::set(service(), "server.9.password", "legacy").unwrap();
+        store::FAIL_SET.with(|f| f.set(true));
+        assert_eq!(get(&conn, "secret.server.9.password").as_deref(), Some("legacy"));
+        assert_eq!(get(&conn, "secret.server.9.password").as_deref(), Some("legacy"));
+        store::FAIL_SET.with(|f| f.set(false));
     }
 }

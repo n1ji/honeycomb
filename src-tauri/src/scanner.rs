@@ -359,9 +359,10 @@ fn find_moves(
     let key = |t: &crate::models::Track| -> Key {
         (t.title.clone(), t.artist.clone(), t.album.clone(), t.format.clone(), t.bitrate, t.sample_rate)
     };
+    let inboxed_ids: HashSet<i64> = fresh.iter().filter(|f| f.1).map(|f| f.0).collect();
     let mut new_by_key: HashMap<Key, Vec<(crate::models::Track, bool)>> = HashMap::new();
     for t in db::tracks_by_ids(conn, &fresh.iter().map(|f| f.0).collect::<Vec<_>>())? {
-        let inboxed = fresh.iter().any(|f| f.0 == t.id && f.1);
+        let inboxed = inboxed_ids.contains(&t.id);
         new_by_key.entry(key(&t)).or_default().push((t, inboxed));
     }
     let mut old = Vec::new();
@@ -370,15 +371,21 @@ fn find_moves(
             old.extend(db::track_by_id(conn, id)?);
         }
     }
+    let mut old_by_key: HashMap<Key, Vec<&crate::models::Track>> = HashMap::new();
+    for o in &old {
+        old_by_key.entry(key(o)).or_default().push(o);
+    }
     let close = |a: &crate::models::Track, b: &crate::models::Track| (a.duration - b.duration).abs() <= 0.5;
     let mut pairs = Vec::new();
-    for o in &old {
-        let Some(group) = new_by_key.get(&key(o)) else { continue };
-        let mut hits = group.iter().filter(|(n, _)| close(o, n));
-        let (Some((n, inboxed)), None) = (hits.next(), hits.next()) else { continue };
-        let rivals = old.iter().filter(|o2| key(o2) == key(o) && close(o2, n)).count();
-        if rivals == 1 {
-            pairs.push((o.id, o.path.clone(), n.id, *inboxed));
+    for (k, old_group) in &old_by_key {
+        let Some(new_group) = new_by_key.get(k) else { continue };
+        for o in old_group {
+            let mut hits = new_group.iter().filter(|(n, _)| close(o, n));
+            let (Some((n, inboxed)), None) = (hits.next(), hits.next()) else { continue };
+            let rivals = old_group.iter().filter(|o2| close(o2, n)).count();
+            if rivals == 1 {
+                pairs.push((o.id, o.path.clone(), n.id, *inboxed));
+            }
         }
     }
     Ok(pairs)

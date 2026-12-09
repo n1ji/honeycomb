@@ -167,7 +167,12 @@ export async function ignoreInboxTracks(ids: number[]) {
 
 export async function setRating(ids: number[], rating: number) {
   await api.setRating(ids, rating);
-  store.updateTracks(ids.map((id) => ({ ...store.tracks.get(id)!, rating })));
+  store.updateTracks(
+    ids.map((id) => {
+      const r = store.remote.has(id) ? Math.ceil(Math.min(10, rating) / 2) * 2 : rating;
+      return { ...store.tracks.get(id)!, rating: r };
+    }),
+  );
 }
 
 export async function setLoved(ids: number[], loved: boolean) {

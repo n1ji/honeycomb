@@ -1,7 +1,7 @@
 import { api, Track } from "../api";
 import { artistOf, SortKey, store } from "../store";
 import { $, fmtDate, fmtTime, h, heart, modKey, moveItems, stars } from "../util";
-import { openTrackMenu, removeSelected, run, setLoved } from "./actions";
+import { openTrackMenu, removeSelected, run, setLoved, setRating } from "./actions";
 import { openColumnsCustomizer, setLayoutSetting } from "./customize";
 import { dragFrom, saveSetting } from "./layout";
 import { MenuItem, openMenu, SEP } from "./menu";
@@ -493,13 +493,13 @@ async function onRowMouseDown(e: MouseEvent) {
   const star = starEl.dataset.star;
   if (star && e.button === 0) {
     const t = store.visible[i];
-    // The left half of a star gives a half-star. Clicking the current rating clears it.
+    // The left half of a star gives a half-star (server songs only have whole stars). Clicking the current rating clears it.
     const box = starEl.getBoundingClientRect();
-    const picked = Number(star) * 2 - (e.clientX < box.left + box.width / 2 ? 1 : 0);
+    const half = !store.remote.has(t.id) && e.clientX < box.left + box.width / 2 ? 1 : 0;
+    const picked = Number(star) * 2 - half;
     const rating = picked === t.rating ? 0 : picked;
     const ids = store.selection.has(i) ? store.selectedIds() : [t.id];
-    await api.setRating(ids, rating);
-    store.updateTracks(ids.map((id) => ({ ...store.tracks.get(id)!, rating })));
+    await run(() => setRating(ids, rating));
     return;
   }
   if (starEl.dataset.love !== undefined && e.button === 0) {

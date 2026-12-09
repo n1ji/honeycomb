@@ -217,9 +217,10 @@ pub fn add_source_with(conn: &Connection, url: &str, username: &str, password: &
         bail!("{host} is already in your library");
     }
     let auth = if matches!(client.auth, Auth::ApiKey(_)) { "apikey" } else { "password" };
-    let name = match info.kind.as_str() {
-        "" => host.clone(),
-        k => format!("{}{} on {host}", k[..1].to_uppercase(), &k[1..]),
+    let mut chars = info.kind.chars();
+    let name = match chars.next() {
+        None => host.clone(),
+        Some(c) => format!("{}{} on {host}", c.to_uppercase(), chars.as_str()),
     };
     conn.execute(
         "INSERT INTO sources (name, url, username, auth, server, version, extensions) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

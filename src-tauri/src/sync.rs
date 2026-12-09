@@ -654,11 +654,19 @@ pub fn run(
             offline.insert(r.source);
         }
     }
+    let mut offline_tracks: HashMap<i64, Track> = HashMap::new();
     let tracks: Vec<Track> = if offline.is_empty() {
         tracks
     } else {
         let before = tracks.len();
-        let kept: Vec<Track> = tracks.into_iter().filter(|t| remote.get(&t.id).is_none_or(|r| !offline.contains(&r.source))).collect();
+        let mut kept = Vec::with_capacity(tracks.len());
+        for t in tracks {
+            if remote.get(&t.id).is_some_and(|r| offline.contains(&r.source)) {
+                offline_tracks.insert(t.id, t);
+            } else {
+                kept.push(t);
+            }
+        }
         report.failed.push(format!("{} server songs were skipped: the server can't be reached right now", before - kept.len()));
         kept
     };
@@ -719,7 +727,11 @@ pub fn run(
     let stale: Vec<String> = m
         .files
         .iter()
-        .filter(|(k, e)| !wanted.contains(k.as_str()) && (p.remove_unselected || chosen.contains(&e.track_id)))
+        .filter(|(k, e)| {
+            !wanted.contains(k.as_str())
+                && !offline_tracks.contains_key(&e.track_id)
+                && (p.remove_unselected || chosen.contains(&e.track_id))
+        })
         .map(|(k, _)| k.clone())
         .collect();
 
@@ -819,8 +831,13 @@ pub fn run(
 
     // Playlists, with the files that made it onto the device.
     if !report.cancelled {
-        let by_id: HashMap<i64, (&Track, &str)> =
+        let mut by_id: HashMap<i64, (&Track, &str)> =
             tracks.iter().zip(&paths).map(|(t, rel)| (t.id, (t, rel.as_str()))).collect();
+        for (rel, e) in &m.files {
+            if let Some(t) = offline_tracks.get(&e.track_id) {
+                by_id.entry(t.id).or_insert((t, rel.as_str()));
+            }
+        }
         let mut written = Vec::new();
         for (name, ids) in &lists {
             let entries: Vec<(&Track, &str)> = ids
@@ -1297,6 +1314,55 @@ mod tests {
         assert!(!sub.exists());
         assert!(!root.join("Artist").exists());
         assert!(root.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn offline_server_keeps_previously_synced_tracks_and_playlists() {
+        let (root, mut conn, ids) = setup("offline-server");
+        let stick = root.join("stick");
+        crate::mirror::migrate(&conn).unwrap();
+        // Server on an unreachable port.
+        conn.execute("INSERT INTO sources (id, name, url, username) VALUES (99, 'Away', 'http://127.0.0.1:9', 'u')", []).unwrap();
+        crate::secrets::set(&conn, "secret.server.99.password", "pw").unwrap();
+        let remote_t = Track {
+            path: crate::mirror::path_for(99, "s1"),
+            title: "Remote Song".into(),
+            artist: "Remote Artist".into(),
+            album: "Remote Album".into(),
+            track_no: Some(1),
+            duration: 180.0,
+            ..Default::default()
+        };
+        let rid = db::upsert_track(&conn, &remote_t).unwrap();
+        conn.execute(
+            "INSERT INTO remote_tracks (track_id, source_id, remote_id, suffix, size) VALUES (?1, 99, 's1', 'flac', 1234)",
+            [rid],
+        )
+        .unwrap();
+        // Pretend the remote song was synced to the device on an earlier run.
+        let rel = "Remote Artist/Remote Album/01 Remote Song.flac";
+        let synced = native(&stick, rel);
+        fs::create_dir_all(synced.parent().unwrap()).unwrap();
+        fs::write(&synced, vec![42u8; 1234]).unwrap();
+        let mut m = Manifest::default();
+        m.files.insert(rel.into(), Entry { track_id: rid, size: 1234, mtime: 0, conv: "server".into(), out_size: Some(1234) });
+        save_manifest(&stick, &m).unwrap();
+
+        let mix = playlist(&mut conn, "Mix", &[ids[0], rid]);
+        let p = Profile {
+            dest: stick.to_string_lossy().into(),
+            whole_library: false,
+            playlists: vec![mix],
+            remove_unselected: true,
+            ..Default::default()
+        };
+        let r = sync(&conn, &p);
+        assert_eq!(r.removed, 0, "offline server tracks must not be deleted: {r:?}");
+        assert!(synced.is_file(), "previously synced file stays on device");
+        assert!(load_manifest(&stick).files.contains_key(rel), "manifest keeps the offline track");
+        let m3u = fs::read_to_string(stick.join("Mix.m3u8")).unwrap();
+        assert!(m3u.contains(rel), "playlist keeps the offline track: {m3u}");
         let _ = fs::remove_dir_all(&root);
     }
 }

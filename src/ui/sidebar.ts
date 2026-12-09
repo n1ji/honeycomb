@@ -100,12 +100,17 @@ export function mountSidebar() {
   };
   mode.addEventListener("change", () =>
     run(async () => {
+      clearTimeout(filterTimer);
       filter.value = "";
       await saveSetting("sidebarList", mode.value);
       renderList();
     }),
   );
-  filter.addEventListener("input", () => renderList());
+  let filterTimer = 0;
+  filter.addEventListener("input", () => {
+    clearTimeout(filterTimer);
+    filterTimer = window.setTimeout(renderList, 120);
+  });
 
   const renderLib = () => {
     const queueLen = store.queue.trackIds.length;
@@ -164,7 +169,12 @@ export function mountSidebar() {
   };
   onSidebarItems(renderPluginItems);
 
+  let lastGroupKey = "";
+  let lastGroupRows: { key: string; count: number }[] = [];
+
   const renderPlaylists = () => {
+    lastGroupKey = "";
+    lastGroupRows = [];
     const pls = store.playlists;
     listBlock.replaceChildren(
       ...pls.map((p) =>
@@ -195,7 +205,7 @@ export function mountSidebar() {
 
   /** Artists, albums or genres, each a shortcut to the library filtered to it. */
   const renderGroups = (m: Exclude<ListMode, "playlists">) => {
-    const groups = new Map<string, { label: string; sub: string; filters: GroupFilter; count: number }>();
+    const groups = new Map<string, { key: string; label: string; sub: string; filters: GroupFilter; count: number }>();
     for (const t of store.tracks.values()) {
       if (t.inbox || !store.shown(t)) continue;
       const artist = artistOf(t);
@@ -207,12 +217,23 @@ export function mountSidebar() {
             : [t.genre, t.genre || "No genre", "", { genre: t.genre }];
       const g = groups.get(key);
       if (g) g.count++;
-      else groups.set(key, { label, sub, filters, count: 1 });
+      else groups.set(key, { key, label, sub, filters, count: 1 });
     }
     const q = filter.value.trim().toLowerCase();
     const rows = [...groups.values()]
       .filter((g) => !q || `${g.label} ${g.sub}`.toLowerCase().includes(q))
       .sort((a, b) => collator.compare(a.label, b.label) || collator.compare(a.sub, b.sub));
+    const groupKey = `${m}\u0000${q}`;
+    if (
+      groupKey === lastGroupKey &&
+      rows.length === lastGroupRows.length &&
+      rows.every((r, i) => r.key === lastGroupRows[i].key && r.count === lastGroupRows[i].count)
+    ) {
+      markActive();
+      return;
+    }
+    lastGroupKey = groupKey;
+    lastGroupRows = rows.map(({ key, count }) => ({ key, count }));
     listBlock.replaceChildren(
       ...rows.map((g) => {
         const el = h(

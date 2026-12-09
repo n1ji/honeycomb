@@ -163,7 +163,18 @@ class Store {
     const raw = this.settings.hiddenLibraries ?? "";
     if (raw !== this.hiddenRaw) {
       this.hiddenRaw = raw;
-      this.hidden = new Set(raw.split(",").filter(Boolean));
+      if (!raw) {
+        this.hidden = new Set();
+      } else if (raw.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(raw);
+          this.hidden = Array.isArray(parsed) ? new Set(parsed.filter((x): x is string => typeof x === "string")) : new Set();
+        } catch {
+          this.hidden = new Set(raw.split(",").filter(Boolean));
+        }
+      } else {
+        this.hidden = new Set(raw.split(",").filter(Boolean));
+      }
     }
     return this.hidden;
   }
@@ -174,7 +185,7 @@ class Store {
     const next = new Set(this.hiddenLibraries());
     if (show) next.delete(key);
     else next.add(key);
-    const value = [...next].join(",");
+    const value = next.size ? JSON.stringify([...next]) : "";
     this.settings.hiddenLibraries = value;
     await api.setSetting("hiddenLibraries", value);
     this.filters = { genre: null, artist: null, album: null };
@@ -193,8 +204,11 @@ class Store {
     await this.refreshView();
   }
 
+  private viewGen = 0;
+
   /** Reload the ids behind the current view (e.g. after a playlist changed). */
   async refreshView(mode: Keep = "reset") {
+    const gen = ++this.viewGen;
     const v = this.view;
     if (v.kind === "library") {
       // Inbox tracks join the library once they're added.
@@ -212,7 +226,9 @@ class Store {
     } else if (v.kind === "queue") {
       this.viewIds = this.queue.trackIds;
     } else {
-      this.viewIds = await api.playlistTrackIds(v.id);
+      const ids = await api.playlistTrackIds(v.id);
+      if (gen !== this.viewGen) return;
+      this.viewIds = ids;
     }
     this.viewVersion++;
     this.recompute(mode);

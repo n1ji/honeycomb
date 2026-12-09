@@ -74,8 +74,7 @@ async function main() {
   await listen<Played>("track-played", (e) => {
     const t = store.tracks.get(e.payload.id);
     if (!t) return;
-    store.tracks.set(t.id, { ...t, playCount: t.playCount + e.payload.playCountDelta, lastPlayed: e.payload.lastPlayed });
-    store.emit("tracks");
+    store.updateTracks([{ ...t, playCount: t.playCount + e.payload.playCountDelta, lastPlayed: e.payload.lastPlayed }]);
   });
 
   let lastReload = 0;

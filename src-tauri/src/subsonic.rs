@@ -339,7 +339,8 @@ pub fn parse_time(s: &str) -> Option<i64> {
     let offset = match rest.chars().next() {
         Some(sign @ ('+' | '-')) => {
             let hh: i64 = rest.get(1..3)?.parse().ok()?;
-            let mm: i64 = rest.get(rest.len() - 2..)?.parse().ok()?;
+            let mins = rest.get(3..).map(|m| m.trim_start_matches(':')).unwrap_or("");
+            let mm: i64 = if mins.is_empty() { 0 } else { mins.get(..2)?.parse().ok()? };
             (hh * 3600 + mm * 60) * if sign == '-' { -1 } else { 1 }
         }
         _ => 0,
@@ -528,6 +529,10 @@ pub(crate) mod tests {
         assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_time("2026-11-09T09:18:38.791068+02:00"), Some(1794208718));
         assert_eq!(parse_time("2000-03-01T00:00:00-01:30"), Some(951874200));
+        assert_eq!(parse_time("1970-01-01T02:00:00+02"), Some(0));
+        assert_eq!(parse_time("1970-01-01T02:00:00+0200"), Some(0));
+        assert_eq!(parse_time("1970-01-01T00:00:00+"), None);
+        assert_eq!(parse_time("1970-01-01T00:00:00+02:3"), None);
         assert_eq!(parse_time("nope"), None);
     }
 }
