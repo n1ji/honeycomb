@@ -8,7 +8,7 @@ import { MenuItem, openMenu, SEP } from "./menu";
 import { openSmartEditor } from "./smarteditor";
 import { openTagEditor } from "./tageditor";
 import { openSync, SyncPick } from "./sync";
-import { notifyLoved } from "../plugins";
+import { notifyLoved, pluginTrackMenuItems } from "../plugins";
 
 export async function run(fn: () => Promise<unknown>) {
   try {
@@ -86,6 +86,8 @@ export function openTrackMenu(x: number, y: number, group?: number[], pick?: Syn
   } else if (!group && pl?.kind === "manual") {
     items.push(SEP, { label: "Remove from playlist", action: () => removeSelected() });
   }
+  const pluginItems = pluginTrackMenuItems(ids);
+  if (pluginItems.length) items.push(SEP, ...pluginItems);
   openMenu(x, y, items);
 }
 

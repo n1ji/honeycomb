@@ -1,49 +1,158 @@
 // Endless queue plugin: watches the queue and tops it up before it runs out.
 
-import { genresOf, pick } from "./picker.js";
+import { genresOf, hardnessOf, pick, PRESETS } from "./picker.js";
 
 /** @typedef {import("../../src/plugin-api").PluginContext} PluginContext */
 
 const AHEAD = 10;
+const HARDNESS_STEP = 15;
+const TEMPO_STEP = 1.15;
+
+const PRESET_LABELS = [
+  ["balanced", "Balanced"],
+  ["guitars", "Heavy guitars"],
+  ["drums", "Hard-hitting drums"],
+  ["dense", "Loud & dense"],
+  ["custom", "Custom"],
+];
 
 let timer = 0;
 let stopped = false;
+let menuItem = null;
+let openModal = null;
 
 /** @param {PluginContext} ctx */
 export function activate(ctx) {
+  stopped = false;
   const { settings, ui } = ctx;
   const skipped = new Set();
+  /** Counted multiset of trackIds enqueued by Endless Queue (for safe removal on nudges). */
+  const autoCounts = new Map();
   let busy = false;
   let again = false;
-  /** How long the queue was when songs were last added, until they show up in it. */
+  /** Predicate that becomes true once our in-flight queue mutation has landed in `onQueue`. */
   let awaiting = null;
   let playing = null;
 
-  const isOn = () => settings.get("on") === "1";
+  /** Cached listed tracks & sorted genres, invalidated only on `ctx.library.onChange`. */
+  let cachedTracks = null;
+  let cachedGenres = null;
 
-  const topUp = async () => {
-    const q = await ctx.player.queue();
-    if (q.trackIds.length !== awaiting) awaiting = null;
-    if (!isOn() || stopped || awaiting !== null || q.current === null || q.repeat !== "off") return;
-    if (q.trackIds.length - 1 - q.current >= AHEAD) return;
-    const ids = pick(await ctx.library.tracks({ listed: true }), {
-      queue: q.trackIds,
-      count: AHEAD,
-      familiar: Number(settings.get("familiar") ?? 50),
-      genre: settings.get("genre") ?? "",
-      lovedOnly: settings.get("lovedOnly") === "1",
-      skipped,
-      now: Date.now() / 1000,
-    });
-    if (!ids.length || !isOn() || stopped) return;
-    // The player adds them a moment after enqueue() returns.
-    awaiting = q.trackIds.length;
-    await ctx.player.enqueue(ids);
+  /** Session-only anchored nudge state (never persisted; prevents runaway drift). */
+  let nudgeHardness = 0;
+  let nudgeTempo = 1;
+  let nudgeBaseHardness = null;
+  let nudgeBaseBpm = null;
+
+  const isOn = () => settings.get("on") === "1";
+  const hardnessMode = () => (settings.get("hardnessMode") === "target" ? "target" : "follow");
+  const hardnessTarget = () => Number(settings.get("hardnessTarget") ?? 50);
+  const hardnessPreset = () => settings.get("hardnessPreset") ?? "balanced";
+  const weights = () => ({
+    grit: Number(settings.get("wGrit") ?? PRESETS.balanced.grit),
+    punch: Number(settings.get("wPunch") ?? PRESETS.balanced.punch),
+    density: Number(settings.get("wDensity") ?? PRESETS.balanced.density),
+  });
+
+  const getTracks = async () => {
+    if (!cachedTracks) cachedTracks = await ctx.library.tracks({ listed: true });
+    return cachedTracks;
+  };
+
+  const getGenres = async () => {
+    if (!cachedGenres) {
+      const tracks = await getTracks();
+      cachedGenres = [...new Set(tracks.flatMap((t) => genresOf(t.genre)))].sort((a, b) => a.localeCompare(b));
+    }
+    return cachedGenres;
+  };
+
+  ctx.library.onChange?.(() => {
+    cachedTracks = null;
+    cachedGenres = null;
+  });
+
+  const armAwaiting = (isDone) => {
+    awaiting = isDone;
     clearTimeout(timer);
     timer = setTimeout(() => {
       awaiting = null;
       void check();
     }, 3000);
+  };
+
+  const reconcileAutoCounts = (q) => {
+    if (q.current === null || !q.trackIds.length) {
+      autoCounts.clear();
+      return;
+    }
+    if (!autoCounts.size) return;
+    const present = new Map();
+    for (let i = q.current + 1; i < q.trackIds.length; i++) {
+      const id = q.trackIds[i];
+      present.set(id, (present.get(id) ?? 0) + 1);
+    }
+    for (const [id, count] of autoCounts) {
+      const kept = Math.min(count, present.get(id) ?? 0);
+      if (kept > 0) autoCounts.set(id, kept);
+      else autoCounts.delete(id);
+    }
+  };
+
+  const upcomingAutoIndices = (q) => {
+    if (q.current === null || !autoCounts.size) return [];
+    const remaining = new Map(autoCounts);
+    const indices = [];
+    for (let i = q.trackIds.length - 1; i > q.current; i--) {
+      const id = q.trackIds[i];
+      const left = remaining.get(id) ?? 0;
+      if (left > 0) {
+        indices.push(i);
+        remaining.set(id, left - 1);
+      }
+    }
+    return indices;
+  };
+
+  const recordAutoAdded = (ids) => {
+    for (const id of ids) autoCounts.set(id, (autoCounts.get(id) ?? 0) + 1);
+  };
+
+  const pickOpts = (q, extra = {}) => ({
+    queue: q.trackIds,
+    count: AHEAD,
+    familiar: Number(settings.get("familiar") ?? 50),
+    genre: settings.get("genre") ?? "",
+    lovedOnly: settings.get("lovedOnly") === "1",
+    skipped,
+    now: Date.now() / 1000,
+    hardnessMode: hardnessMode(),
+    hardnessTarget: hardnessTarget(),
+    weights: weights(),
+    nudgeHardness,
+    nudgeTempo,
+    nudgeBaseHardness,
+    nudgeBaseBpm,
+    ...extra,
+  });
+
+  const topUp = async () => {
+    const q = await ctx.player.queue();
+    if (awaiting !== null) {
+      if (!awaiting(q)) return;
+      awaiting = null;
+      clearTimeout(timer);
+    }
+    reconcileAutoCounts(q);
+    if (!isOn() || stopped || q.current === null || q.repeat !== "off") return;
+    if (q.trackIds.length - 1 - q.current >= AHEAD) return;
+    const ids = pick(await getTracks(), pickOpts(q));
+    if (!ids.length || !isOn() || stopped) return;
+    recordAutoAdded(ids);
+    // The player adds them a moment after enqueue() returns.
+    const prevLen = q.trackIds.length;
+    armAwaiting((nextQ) => nextQ.trackIds.length !== prevLen);
+    await ctx.player.enqueue(ids);
   };
 
   const check = async () => {
@@ -60,32 +169,141 @@ export function activate(ctx) {
     }
   };
 
-  ctx.player.onQueue(check);
+  const redraws = new Set();
+  const redrawAll = () => redraws.forEach((fn) => fn());
+
+  const badgeText = () => {
+    if (!isOn()) return "";
+    if (nudgeHardness > 0 || nudgeTempo > 1.01) return "on · +";
+    if (nudgeHardness < 0 || nudgeTempo < 0.99) return "on · −";
+    return "on";
+  };
+
+  const nudgeSummary = () => {
+    const parts = [];
+    if (nudgeHardness > 0) parts.push(`Harder (+${nudgeHardness})`);
+    else if (nudgeHardness < 0) parts.push(`Softer (${nudgeHardness})`);
+    if (nudgeTempo > 1.01) parts.push(`Faster (+${Math.round((nudgeTempo - 1) * 100)}%)`);
+    else if (nudgeTempo < 0.99) parts.push(`Slower (−${Math.round((1 - nudgeTempo) * 100)}%)`);
+    return parts.length ? `Nudge: ${parts.join(", ")}` : "No live nudge active.";
+  };
+
+  const clearNudges = () => {
+    nudgeHardness = 0;
+    nudgeTempo = 1;
+    nudgeBaseHardness = null;
+    nudgeBaseBpm = null;
+  };
+
+  const replaceAutoUpcoming = async (q) => {
+    const indices = upcomingAutoIndices(q);
+    if (indices.length && ctx.player.remove) {
+      autoCounts.clear();
+      // Let the resulting `onQueue` event drive `topUp()` against the fresh post-removal queue.
+      const prevLen = q.trackIds.length;
+      armAwaiting((nextQ) => nextQ.trackIds.length !== prevLen);
+      await ctx.player.remove(indices);
+    } else {
+      void check();
+    }
+  };
+
+  const anchorFromQueue = async (q) => {
+    const tracks = await getTracks();
+    const curId = q.current !== null ? q.trackIds[q.current] : undefined;
+    const tailId = q.trackIds[q.trackIds.length - 1];
+    let curTrack = null;
+    let tailTrack = null;
+    for (let i = 0; i < tracks.length && (!curTrack || !tailTrack); i++) {
+      if (curId !== undefined && tracks[i].id === curId) curTrack = tracks[i];
+      if (tailId !== undefined && tracks[i].id === tailId) tailTrack = tracks[i];
+    }
+    const w = weights();
+    if (nudgeBaseHardness === null) {
+      nudgeBaseHardness = hardnessOf(curTrack, w) ?? hardnessOf(tailTrack, w) ?? 50;
+    }
+    if (nudgeBaseBpm === null) {
+      nudgeBaseBpm = (curTrack?.bpm && curTrack.bpm > 0 ? curTrack.bpm : null) ?? (tailTrack?.bpm && tailTrack.bpm > 0 ? tailTrack.bpm : null);
+    }
+  };
+
+  const applyNudge = async (kind) => {
+    const q = await ctx.player.queue();
+    reconcileAutoCounts(q);
+    if (kind === "reset") {
+      clearNudges();
+    } else {
+      await anchorFromQueue(q);
+      if (kind === "harder") nudgeHardness = Math.min(45, nudgeHardness + HARDNESS_STEP);
+      else if (kind === "softer") nudgeHardness = Math.max(-45, nudgeHardness - HARDNESS_STEP);
+      else if (kind === "faster") nudgeTempo = Math.min(1.45, Math.round(nudgeTempo * TEMPO_STEP * 100) / 100);
+      else if (kind === "slower") nudgeTempo = Math.max(0.7, Math.round((nudgeTempo / TEMPO_STEP) * 100) / 100);
+    }
+    showState();
+    redrawAll();
+    if (isOn()) await replaceAutoUpcoming(q);
+  };
+
+  const startMoreLikeThis = async (trackId) => {
+    clearNudges();
+    if (!isOn()) await settings.set("on", "1");
+    showState();
+    redrawAll();
+    const q = await ctx.player.queue();
+    reconcileAutoCounts(q);
+    const tracks = await getTracks();
+    const picked = pick(tracks, pickOpts(q, { seedId: trackId, moreLikeThis: true }));
+    if (!picked.length) {
+      ui.toast("No similar songs found in your library.");
+      return;
+    }
+    const isCurrent = q.current !== null && q.trackIds[q.current] === trackId;
+    if (isCurrent) {
+      const indices = upcomingAutoIndices(q);
+      autoCounts.clear();
+      recordAutoAdded(picked);
+      armAwaiting((nextQ) => nextQ.current !== null && nextQ.trackIds[nextQ.current + 1] === picked[0]);
+      if (indices.length && ctx.player.remove) {
+        await ctx.player.remove(indices);
+      }
+      await ctx.player.enqueue(picked, true);
+      ui.toast("Queued similar songs next.");
+    } else {
+      autoCounts.clear();
+      recordAutoAdded(picked);
+      armAwaiting((nextQ) => nextQ.current === 0 && nextQ.trackIds[0] === trackId && nextQ.trackIds[1] === picked[0]);
+      await ctx.player.play([trackId, ...picked], 0);
+      ui.toast("Playing more like this.");
+    }
+  };
+
+  const setOn = async (on) => {
+    await settings.set("on", on ? "1" : "0");
+    if (!on) clearNudges();
+    showState();
+    redrawAll();
+    ui.toast(on ? "Endless queue is on. Play something and it keeps going." : "Endless queue is off. Songs already added stay in the queue.");
+    await check();
+  };
+
+  ctx.player.onQueue(() => {
+    void check();
+    redrawAll();
+  });
   ctx.player.onNowPlaying((t) => {
     if (playing !== null && playing !== t.id) skipped.add(playing);
     playing = t.id;
     skipped.delete(t.id);
+    redrawAll();
   });
   ctx.player.onListened((t) => {
     if (playing === t.id) playing = null;
   });
 
-  const item = ui.addSidebarItem({ label: "Endless queue", icon: "∞", onClick: () => setOn(!isOn()) });
-  const showState = () => item.setBadge(isOn() ? "on" : "");
-  const redraws = new Set();
-  const setOn = async (on) => {
-    await settings.set("on", on ? "1" : "0");
-    showState();
-    redraws.forEach((fn) => fn());
-    ui.toast(on ? "Endless queue is on. Play something and it keeps going." : "Endless queue is off. Songs already added stay in the queue.");
-    await check();
-  };
-  showState();
-
-  ui.addSettingsSection(async (el) => {
+  const renderControls = async (el, { includeNudges = false } = {}) => {
     const { h } = ui;
-    const tracks = await ctx.library.tracks({ listed: true });
-    const genres = [...new Set(tracks.flatMap((t) => genresOf(t.genre)))].sort((a, b) => a.localeCompare(b));
+    const genres = [...(await getGenres())];
+    if (!el.isConnected) return;
     const chosen = settings.get("genre") ?? "";
     if (chosen && chosen !== "same" && !genres.includes(chosen)) genres.unshift(chosen);
 
@@ -110,20 +328,153 @@ export function activate(ctx) {
       title: "How familiar the songs are",
       onchange: (e) => settings.set("familiar", e.target.value),
     });
-    const redraw = () => {
-      if (el.isConnected) on.checked = isOn();
-      else redraws.delete(redraw);
-    };
-    redraws.add(redraw);
 
-    el.replaceChildren(
-      h("label", { class: "check" }, on, "Keep adding songs when the queue runs low"),
+    const follow = h("input", {
+      type: "checkbox",
+      checked: hardnessMode() === "follow",
+      onchange: async (e) => {
+        await settings.set("hardnessMode", e.target.checked ? "follow" : "target");
+        redrawAll();
+      },
+    });
+    const targetVal = h("span", { class: "muted" }, String(hardnessTarget()));
+    const targetSlider = h("input", {
+      type: "range",
+      min: 0,
+      max: 100,
+      value: String(hardnessTarget()),
+      title: "Target hardness (0–100)",
+      oninput: (e) => (targetVal.textContent = e.target.value),
+      onchange: async (e) => {
+        await settings.set("hardnessMode", "target");
+        await settings.set("hardnessTarget", e.target.value);
+        redrawAll();
+      },
+    });
+
+    const wCur = weights();
+    const wGrit = h("input", { type: "range", min: 0, max: 100, value: String(wCur.grit), title: "Grit weight" });
+    const wPunch = h("input", { type: "range", min: 0, max: 100, value: String(wCur.punch), title: "Punch weight" });
+    const wDensity = h("input", { type: "range", min: 0, max: 100, value: String(wCur.density), title: "Density weight" });
+
+    const preset = h(
+      "select",
+      {
+        class: "input",
+        onchange: async (e) => {
+          const val = e.target.value;
+          await settings.set("hardnessPreset", val);
+          if (Object.hasOwn(PRESETS, val)) {
+            const p = PRESETS[val];
+            await settings.set("wGrit", String(p.grit));
+            await settings.set("wPunch", String(p.punch));
+            await settings.set("wDensity", String(p.density));
+            wGrit.value = String(p.grit);
+            wPunch.value = String(p.punch);
+            wDensity.value = String(p.density);
+          }
+          redrawAll();
+        },
+      },
+      ...PRESET_LABELS.map(([value, text]) => h("option", { value, ...(value === hardnessPreset() ? { selected: true } : {}) }, text)),
+    );
+
+    const onWeightChange = (key) => async (e) => {
+      await settings.set(key, e.target.value);
+      await settings.set("hardnessPreset", "custom");
+      preset.value = "custom";
+      redrawAll();
+    };
+    wGrit.addEventListener("change", onWeightChange("wGrit"));
+    wPunch.addEventListener("change", onWeightChange("wPunch"));
+    wDensity.addEventListener("change", onWeightChange("wDensity"));
+
+    const children = [h("label", { class: "check" }, on, "Keep adding songs when the queue runs low")];
+
+    let nudgeInfo = null;
+    let mltBtn = null;
+    const nudgeBtns = [];
+    if (includeNudges) {
+      mltBtn = ui.button("More like this", async () => {
+        const q = await ctx.player.queue();
+        if (q.current !== null && q.trackIds[q.current] !== undefined) {
+          await startMoreLikeThis(q.trackIds[q.current]);
+        }
+      });
+      for (const [label, kind] of [
+        ["Softer", "softer"],
+        ["Harder", "harder"],
+        ["Slower", "slower"],
+        ["Faster", "faster"],
+        ["Reset", "reset"],
+      ]) {
+        nudgeBtns.push(ui.button(label, () => void applyNudge(kind)));
+      }
+      nudgeInfo = h("p", { class: "muted" }, nudgeSummary());
+      children.push(
+        h("div", { class: "row" }, mltBtn),
+        h("div", { class: "row" }, ...nudgeBtns),
+        nudgeInfo,
+      );
+    }
+
+    children.push(
+      h("label", { class: "check" }, follow, "Match the queue's hardness"),
+      h("div", { class: "row" }, h("span", {}, "Soft"), targetSlider, h("span", {}, "Hard"), targetVal),
+      h("label", { class: "row" }, h("span", {}, "What \"hard\" means"), preset),
+      h("div", { class: "row" }, h("span", {}, "Grit"), wGrit),
+      h("div", { class: "row" }, h("span", {}, "Punch"), wPunch),
+      h("div", { class: "row" }, h("span", {}, "Density"), wDensity),
       h("div", { class: "row" }, h("span", {}, "Hardly played"), familiar, h("span", {}, "Old favorites")),
       h("label", { class: "row" }, h("span", {}, "Genre"), genre),
       h("label", { class: "check" }, loved, "Only songs with a heart"),
       h("p", { class: "muted" }, "Your own picks play first. Changes count for the next songs added. It waits while repeat is on."),
     );
+
+    const redraw = async () => {
+      if (!el.isConnected) return redraws.delete(redraw);
+      on.checked = isOn();
+      follow.checked = hardnessMode() === "follow";
+      targetVal.textContent = String(hardnessTarget());
+      if (nudgeInfo) nudgeInfo.textContent = nudgeSummary();
+      for (const b of nudgeBtns) b.disabled = !isOn();
+      if (mltBtn) {
+        const q = await ctx.player.queue();
+        mltBtn.disabled = q.current === null;
+      }
+    };
+    redraws.add(redraw);
+    el.replaceChildren(...children);
+    void redraw();
+  };
+
+  const openPanel = () => {
+    if (!ui.modal) return void setOn(!isOn());
+    openModal?.close();
+    const m = ui.modal("Endless queue", { onCancel: () => (openModal = null) });
+    openModal = m;
+    m.footer.replaceChildren(
+      ui.button("Close", () => {
+        m.close();
+        openModal = null;
+      }),
+    );
+    void renderControls(m.body, { includeNudges: true });
+  };
+
+  const item = ui.addSidebarItem({ label: "Endless queue", icon: "∞", onClick: openPanel });
+  const showState = () => item.setBadge(badgeText());
+  showState();
+
+  menuItem = ui.addTrackMenuItem?.({
+    label: "More like this",
+    single: true,
+    onClick: (ids) => {
+      if (ids[0] !== undefined) void startMoreLikeThis(ids[0]);
+    },
   });
+
+  ui.addSettingsSection((el) => void renderControls(el, { includeNudges: false }));
 
   void check();
 }
@@ -131,4 +482,8 @@ export function activate(ctx) {
 export function deactivate() {
   stopped = true;
   clearTimeout(timer);
+  menuItem?.remove?.();
+  menuItem = null;
+  openModal?.close?.();
+  openModal = null;
 }

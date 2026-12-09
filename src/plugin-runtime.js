@@ -172,6 +172,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
   const roots = new Map();
   const modals = new Map();
   const sidebar = new Map();
+  const trackMenu = new Map();
   const sections = [];
 
   // ---------- events from Honeycomb ----------
@@ -225,6 +226,10 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
       const onClick = sidebar.get(id);
       if (onClick) guarded(onClick);
     },
+    trackMenu: ({ id, trackIds }) => {
+      const onClick = trackMenu.get(id);
+      if (onClick) guarded(onClick, Array.isArray(trackIds) ? trackIds : []);
+    },
     deactivate: async () => {
       try {
         await module?.deactivate?.();
@@ -269,6 +274,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
     player: {
       play: (trackIds, index = 0) => call("player.play", trackIds, index),
       enqueue: (trackIds, next = false) => call("player.enqueue", trackIds, next),
+      remove: (indices) => call("player.remove", indices),
       queue: () => call("player.queue"),
       onQueue: (fn) => void subscribers.queue.add(fn),
       onNowPlaying: (fn) => void subscribers.nowPlaying.add(fn),
@@ -315,6 +321,17 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
           remove: () => {
             sidebar.delete(id);
             op("unsidebar", id);
+          },
+        };
+      },
+      addTrackMenuItem: ({ label, single = false, onClick }) => {
+        const id = ++lastId;
+        trackMenu.set(id, onClick);
+        op("trackMenu", id, String(label), !!single);
+        return {
+          remove: () => {
+            trackMenu.delete(id);
+            op("untrackMenu", id);
           },
         };
       },

@@ -750,6 +750,11 @@ fn player_remove(state: State<AppState>, indices: Vec<usize>) {
     state.player.send(Cmd::Remove(indices));
 }
 
+#[tauri::command]
+fn player_remove_upcoming(state: State<AppState>, items: Vec<(usize, i64)>) {
+    state.player.send(Cmd::RemoveUpcoming(items));
+}
+
 // ---------- artwork protocol ----------
 
 /// A track's cover: from its file, or for a server song, from the server.
@@ -946,6 +951,7 @@ pub fn run() {
             player_move,
             player_cmd,
             player_remove,
+            player_remove_upcoming,
             servers::servers,
             servers::server_add,
             servers::server_sync,

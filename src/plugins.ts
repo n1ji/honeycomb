@@ -4,11 +4,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type Track } from "./api";
 import type { AnalysisProgress, PluginManifest } from "./plugin-api";
 import { BOOT, bootHash } from "./plugin-boot.js";
-import { PluginDom, SidebarEntry } from "./plugin-dom";
+import { PluginDom, SidebarEntry, TrackMenuEntry } from "./plugin-dom";
 import RUNTIME from "./plugin-runtime.js?raw";
 import { store } from "./store";
 import { toast } from "./util";
 import { promptText } from "./ui/dialogs";
+import type { MenuItem } from "./ui/menu";
 
 export interface ListedPlugin {
   folder: string;
@@ -39,7 +40,15 @@ const active = new Map<string, Running>();
 /** Plugins that failed to load, by id. */
 const failed = new Map<string, string>();
 export const sidebarItems: SidebarEntry[] = [];
+const trackMenuItems: TrackMenuEntry[] = [];
 const sidebarListeners = new Set<() => void>();
+
+/** Plugin actions for the track right-click menu (Advanced and Listening modes). */
+export function pluginTrackMenuItems(trackIds: number[]): MenuItem[] {
+  return trackMenuItems
+    .filter((entry) => !entry.single || trackIds.length === 1)
+    .map((entry) => ({ label: entry.label, action: () => entry.onClick(trackIds) }));
+}
 let following = false;
 
 export const pluginApi = {
@@ -113,6 +122,20 @@ const handlers: Record<string, (p: Running, ...args: any[]) => unknown> = {
   "playlists.show": (_p, id) => store.setView({ kind: "playlist", id: Number(id) }),
   "player.play": (_p, trackIds, index) => api.load(ids(trackIds), Number(index) || 0),
   "player.enqueue": (_p, trackIds, next) => api.enqueue(ids(trackIds), !!next),
+  "player.remove": async (_p, indices) => {
+    const q = store.queue;
+    if (!Array.isArray(indices) || q.current === null) return;
+    const seen = new Set<number>();
+    const items: [number, number][] = [];
+    for (const raw of indices) {
+      const i = Number(raw);
+      if (Number.isInteger(i) && i > q.current && i < q.trackIds.length && !seen.has(i)) {
+        seen.add(i);
+        items.push([i, q.trackIds[i]]);
+      }
+    }
+    if (items.length) await invoke("player_remove_upcoming", { items });
+  },
   "player.queue": () => {
     const { trackIds, current, shuffle, repeat } = store.queue;
     return { trackIds, current, shuffle, repeat };
@@ -236,7 +259,7 @@ async function activate(m: PluginManifest) {
       manifest: m,
       frame,
       port: port1,
-      dom: new PluginDom(m.id, (event, data) => port1.postMessage({ event, ...data }), sidebarItems, sidebarChanged),
+      dom: new PluginDom(m.id, (event, data) => port1.postMessage({ event, ...data }), sidebarItems, sidebarChanged, trackMenuItems),
     };
     p = running;
     const ready = new Promise<void>((resolve, reject) => {

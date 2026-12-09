@@ -111,6 +111,9 @@ pub enum Cmd {
     Enqueue(Vec<QItem>, bool),
     Jump(usize),
     Remove(Vec<usize>),
+    /// Remove upcoming items only if each index is still strictly after `current`
+    /// and matches the expected `track_id` (race-safe for plugins).
+    RemoveUpcoming(Vec<(usize, i64)>),
     /// Move the items at these indices so they sit together before index `to`
     /// (counted in the queue as it was; the length moves them to the end).
     Move(Vec<usize>, usize),
@@ -509,6 +512,21 @@ impl<R: Runtime> Engine<R> {
                     }
                     Some(uid) => self.current = self.queue.iter().position(|q| q.uid == uid),
                     None => {}
+                }
+            }
+            Cmd::RemoveUpcoming(mut items) => {
+                if let Some(cur) = self.current {
+                    items.sort_unstable_by_key(|&(i, _)| i);
+                    items.dedup_by_key(|(i, _)| *i);
+                    let mut removed_uids = Vec::new();
+                    for (i, expected_id) in items.into_iter().rev() {
+                        if i > cur && self.queue.get(i).is_some_and(|q| q.track_id == expected_id) {
+                            removed_uids.push(self.queue.remove(i).uid);
+                        }
+                    }
+                    if let Some(orig) = &mut self.unshuffled {
+                        orig.retain(|q| !removed_uids.contains(&q.uid));
+                    }
                 }
             }
             Cmd::Move(idxs, to) => {

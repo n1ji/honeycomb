@@ -28,6 +28,15 @@ export interface SidebarEntry {
   onClick: () => void;
 }
 
+export interface TrackMenuEntry {
+  plugin: string;
+  label: string;
+  single: boolean;
+  onClick: (trackIds: number[]) => void;
+}
+
+const MAX_TRACK_MENU_ITEMS = 20;
+
 type Op = [string, ...unknown[]];
 
 export class PluginDom {
@@ -38,6 +47,7 @@ export class PluginDom {
   private modals = new Map<number, { modal: Modal; footer: number }>();
   private heard = new WeakMap<HTMLElement, Set<string>>();
   private sidebar = new Map<number, SidebarEntry>();
+  private trackMenu = new Map<number, TrackMenuEntry>();
   private sweep = 0;
   private lastKey = 0;
   /** How many Settings sections the plugin has. */
@@ -48,6 +58,7 @@ export class PluginDom {
     private send: (event: string, data: Record<string, unknown>) => void,
     private items: SidebarEntry[],
     private itemsChanged: () => void,
+    private menuItems: TrackMenuEntry[] = [],
   ) {}
 
   /** Have the plugin draw its Settings section `index` into `el`. */
@@ -74,10 +85,12 @@ export class PluginDom {
     for (const { modal } of this.modals.values()) modal.close();
     for (const el of this.roots.values()) el.replaceChildren();
     for (const entry of this.sidebar.values()) this.dropItem(entry);
+    for (const entry of this.trackMenu.values()) this.dropMenuItem(entry);
     this.nodes.clear();
     this.roots.clear();
     this.modals.clear();
     this.sidebar.clear();
+    this.trackMenu.clear();
     this.itemsChanged();
   }
 
@@ -173,6 +186,26 @@ export class PluginDom {
         this.itemsChanged();
         break;
       }
+      case "trackMenu": {
+        const prev = this.trackMenu.get(id);
+        if (prev) this.dropMenuItem(prev);
+        else if (this.trackMenu.size >= MAX_TRACK_MENU_ITEMS) break;
+        const entry: TrackMenuEntry = {
+          plugin: this.plugin,
+          label: String(a[1]),
+          single: !!a[2],
+          onClick: (trackIds) => this.send("trackMenu", { id, trackIds }),
+        };
+        this.trackMenu.set(id, entry);
+        this.menuItems.push(entry);
+        break;
+      }
+      case "untrackMenu": {
+        const entry = this.trackMenu.get(id);
+        if (entry) this.dropMenuItem(entry);
+        this.trackMenu.delete(id);
+        break;
+      }
       case "toast":
         toast(String(a[0]), !!a[1]);
         break;
@@ -246,5 +279,10 @@ export class PluginDom {
   private dropItem(entry: SidebarEntry) {
     const i = this.items.indexOf(entry);
     if (i >= 0) this.items.splice(i, 1);
+  }
+
+  private dropMenuItem(entry: TrackMenuEntry) {
+    const i = this.menuItems.indexOf(entry);
+    if (i >= 0) this.menuItems.splice(i, 1);
   }
 }

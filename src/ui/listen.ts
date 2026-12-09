@@ -1,4 +1,5 @@
 import { api, artUrl, Playlist, Track } from "../api";
+import { pluginTrackMenuItems } from "../plugins";
 import { artistOf, collator, store } from "../store";
 import { $, fmtTime, fmtTotal, h, heart } from "../util";
 import { addToPlaylist, newPlaylist, offlineItems, run, setLoved, shuffled } from "./actions";
@@ -276,6 +277,8 @@ export function mountListening() {
     if (album) items.push({ label: "Go to album", action: () => show({ kind: "album", key: album.key }) });
     if (on.artist !== undefined) items.push({ label: "Go to artist", action: () => show({ kind: "artist", name: on.artist! }) });
     if (remote.length) items.push(SEP, ...offlineItems(remote, !!on.wholeAlbum));
+    const pluginItems = pluginTrackMenuItems(ids);
+    if (pluginItems.length) items.push(SEP, ...pluginItems);
     items.push(SEP, { label: "Open in Advanced mode", action: () => run(on.manage) });
     openMenu(x, y, items);
   }

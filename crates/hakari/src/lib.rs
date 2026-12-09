@@ -231,4 +231,96 @@ mod tests {
         assert!(beat.punch > clean.punch + 30.0, "{beat:?} {clean:?}");
         assert!(dirty.density > clean.density, "{dirty:?} {clean:?}");
     }
+
+    #[test]
+    fn scores_stay_within_0_to_100_on_extremes() {
+        let rate = 44_100;
+        let n = rate * 20;
+        let sine: Vec<f32> = (0..n).map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin()).collect();
+        let mut seed = 42u32;
+        let white: Vec<f32> = (0..n)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as f32 / u32::MAX as f32 - 0.5) * 1.8
+            })
+            .collect();
+        // Sharp low-frequency impulse train every 0.5 s over quiet bed.
+        let impulses: Vec<f32> = (0..n)
+            .map(|i| {
+                let phase = i % (rate / 2);
+                if phase < 400 {
+                    0.95 * (std::f32::consts::TAU * 80.0 * phase as f32 / rate as f32).sin()
+                } else {
+                    0.002 * (std::f32::consts::TAU * 80.0 * i as f32 / rate as f32).sin()
+                }
+            })
+            .collect();
+        let square: Vec<f32> = (0..n)
+            .map(|i| if (std::f32::consts::TAU * 110.0 * i as f32 / rate as f32).sin() >= 0.0 { 0.8 } else { -0.8 })
+            .collect();
+
+        let scores = [sine, white, impulses, square].map(|s| measure(&s, rate).unwrap());
+        for s in scores {
+            for v in [s.grit, s.punch, s.density] {
+                assert!(v.is_finite() && (0.0..=100.0).contains(&v), "out of bounds: {s:?}");
+            }
+        }
+        let [s_sine, s_white, s_imp, _s_sq] = scores;
+        assert!(s_white.grit > s_sine.grit + 50.0, "white={s_white:?} sine={s_sine:?}");
+        assert!(s_white.density > s_sine.density + 50.0, "white={s_white:?} sine={s_sine:?}");
+        assert!(s_imp.punch > s_sine.punch + 50.0, "imp={s_imp:?} sine={s_sine:?}");
+    }
+
+    #[test]
+    fn quiet_intro_and_outro_do_not_skew_grit_or_punch() {
+        let rate: u32 = 44_100;
+        let r = rate as usize;
+        let chord = |t: f32| {
+            let raw: f32 = [110.0, 164.0, 221.0]
+                .iter()
+                .map(|hz| (std::f32::consts::TAU * hz * t + 0.8 * (5.0 * t).sin()).sin())
+                .sum();
+            (raw * 4.0).clamp(-0.5, 0.5)
+        };
+        let full: Vec<f32> = (0..r * 35).map(|i| chord(i as f32 / rate as f32)).collect();
+        let mut padded = vec![0.0f32; r * 15];
+        padded.extend((0..r * 20).map(|i| chord(i as f32 / rate as f32)));
+        padded.extend(vec![0.0f32; r * 15]);
+
+        let a = measure(&full, rate).unwrap();
+        let b = measure(&padded, rate).unwrap();
+        assert!((a.grit - b.grit).abs() <= 5.0, "full={a:?} padded={b:?}");
+        assert!((a.punch - b.punch).abs() <= 5.0, "full={a:?} padded={b:?}");
+        assert!(b.density < a.density, "padded should have lower density: full={a:?} padded={b:?}");
+    }
+
+    #[test]
+    fn deterministic_across_sample_rates() {
+        // Pure continuous-time signal f(t): kick on every beat + clipped power chord with vibrato.
+        let synth = |rate: u32| -> Vec<f32> {
+            let n = rate as usize * 25;
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / rate as f32;
+                    let beat = (t * 2.0).fract() * 0.5;
+                    let kick = 0.7 * (-beat * 30.0).exp() * (std::f32::consts::TAU * 60.0 * t).sin();
+                    let chord: f32 = [110.0, 164.0, 221.0]
+                        .iter()
+                        .map(|hz| (std::f32::consts::TAU * hz * t + 0.8 * (5.0 * t).sin()).sin())
+                        .sum();
+                    (kick + (chord * 3.0).clamp(-0.4, 0.4)).clamp(-1.0, 1.0)
+                })
+                .collect()
+        };
+        let r44_a = measure(&synth(44_100), 44_100).unwrap();
+        let r44_b = measure(&synth(44_100), 44_100).unwrap();
+        assert_eq!(r44_a, r44_b, "must be deterministic");
+
+        for rate in [48_000, 96_000] {
+            let r = measure(&synth(rate), rate).unwrap();
+            assert!((r.grit - r44_a.grit).abs() <= 5.0, "rate={rate}: {r:?} vs {r44_a:?}");
+            assert!((r.punch - r44_a.punch).abs() <= 5.0, "rate={rate}: {r:?} vs {r44_a:?}");
+            assert!((r.density - r44_a.density).abs() <= 5.0, "rate={rate}: {r:?} vs {r44_a:?}");
+        }
+    }
 }

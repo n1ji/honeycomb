@@ -57,6 +57,10 @@ export interface SidebarItem {
   remove(): void;
 }
 
+export interface TrackMenuItem {
+  remove(): void;
+}
+
 export type PluginChild = PluginElement | string | number | null | undefined | false;
 
 export interface PluginEvent {
@@ -145,6 +149,8 @@ export interface PluginContext {
   player: {
     play(trackIds: number[], index?: number): Promise<void>;
     enqueue(trackIds: number[], next?: boolean): Promise<void>;
+    /** Remove upcoming tracks at the given 0-based queue indices (strictly after `current`). */
+    remove(indices: number[]): Promise<void>;
     queue(): Promise<PluginQueue>;
     /** The queue's songs, the current one, shuffle or repeat changed. Ask `queue()` for the new state. */
     onQueue(fn: () => void): void;
@@ -189,6 +195,8 @@ export interface PluginContext {
   ui: {
     /** An entry in the sidebar's Plugins group. */
     addSidebarItem(item: { label: string; icon?: string; onClick: () => void }): SidebarItem;
+    /** An action in the track right-click menu. `single: true` shows it only when one track is selected. */
+    addTrackMenuItem(item: { label: string; single?: boolean; onClick: (trackIds: number[]) => void }): TrackMenuItem;
     /** A section under Settings → Plugins. `render` is called with an empty element each time Settings opens. */
     addSettingsSection(render: (el: PluginElement) => void): void;
     /** A dialog. `onCancel` runs when it's closed with Escape or a click outside it. */
