@@ -30,7 +30,7 @@ Plugins that come with Honeycomb live in [`plugins/`](../plugins) in the repo an
 - `id`: lowercase letters, digits, `-` and `_`.
 - `main`: the ES module Honeycomb loads, relative to the folder (default `main.js`). It can import other `.js` and `.mjs` files from the folder with relative paths written as plain strings (`"./lib.js"`); `import.meta.url` isn't a file address.
 - `apiVersion`: the plugin API the plugin was written for. This Honeycomb has 2, and doesn't load plugins written for 1 (see [Coming from plugin API 1](#coming-from-plugin-api-1)).
-- `hosts`: the hosts `ctx.http.request` may reach. HTTPS only, exact host names, and redirects aren't followed.
+- `hosts`: the hosts `ctx.http.request` may reach. Exact host names over HTTPS, or `host:port` entries (such as `"localhost:8080"`, `"127.0.0.1:8080"` or `"[::1]:8080"`) for loopback over HTTP or HTTPS. A loopback entry without a port allows nothing, and a loopback URL without a port uses the scheme's default (`80` for HTTP, `443` for HTTPS). Redirects aren't followed.
 - `loopbackPorts`: ports on 127.0.0.1 that `ctx.waitForRedirect` may listen on, for OAuth sign-ins.
 
 ## The module

@@ -47,7 +47,8 @@ pub struct Manifest {
     pub main: String,
     #[serde(default = "default_api")]
     pub api_version: u32,
-    /// Hosts `http` may reach, e.g. "api.spotify.com". HTTPS only.
+    /// Hosts `http` may reach: exact names for HTTPS (e.g. "api.spotify.com"),
+    /// or `host:port` for loopback (`localhost`, `127.0.0.1`, `[::1]`, HTTP or HTTPS).
     #[serde(default)]
     pub hosts: Vec<String>,
     /// Ports on 127.0.0.1 the plugin may listen on for an OAuth redirect.
@@ -222,38 +223,88 @@ pub struct HttpResponse {
     pub body: String,
 }
 
+fn split_authority(authority: &str) -> Option<(&str, Option<&str>)> {
+    if authority.contains('@') {
+        return None;
+    }
+    if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        if end <= 1 {
+            return None;
+        }
+        let host = &authority[..=end];
+        let port = match &authority[end + 1..] {
+            "" => None,
+            rest => Some(rest.strip_prefix(':')?),
+        };
+        return Some((host, port));
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    (!host.is_empty()).then_some((host, port))
+}
+
+fn is_loopback(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn parse_port(s: &str) -> Option<u16> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = s.parse().ok()?;
+    (port != 0).then_some(port)
+}
+
 /// The host of an https:// URL, without a port.
 fn https_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.contains('@') {
-        return None;
-    }
-    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    let (host, _) = split_authority(authority)?;
+    Some(host.to_ascii_lowercase())
 }
 
-/// The host of an https:// URL (or http:// on loopback), without a port.
+/// The manifest `hosts` entry a URL needs: `"host:port"` for loopback
+/// (`localhost`, `127.0.0.1` or `[::1]`, over http:// or https://), or the
+/// lowercase host name for any other https:// URL.
 fn allowed_host(url: &str) -> Option<String> {
-    if let Some(h) = https_host(url) {
-        return Some(h);
-    }
-    let rest = url.strip_prefix("http://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.contains('@') {
+    let (rest, default_port) = if let Some(rest) = url.strip_prefix("https://") {
+        (rest, 443u16)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        (rest, 80u16)
+    } else {
         return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = split_authority(authority)?;
+    let host = host.to_ascii_lowercase();
+    if is_loopback(&host) {
+        let port = match port {
+            Some(p) => parse_port(p)?,
+            None => default_port,
+        };
+        Some(format!("{host}:{port}"))
+    } else {
+        https_host(url)
     }
-    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h).to_ascii_lowercase();
-    (host == "127.0.0.1" || host == "localhost").then_some(host)
 }
 
 pub fn check_host(m: &Manifest, url: &str) -> Result<()> {
-    let host = allowed_host(url).ok_or_else(|| anyhow!("plugins can only make https:// requests (or http:// to localhost)"))?;
+    let host = allowed_host(url).ok_or_else(|| {
+        anyhow!("plugins can only make https:// requests (or http:// to localhost, 127.0.0.1 or [::1] with a port, e.g. \"localhost:8080\")")
+    })?;
     if m.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
-        Ok(())
-    } else {
-        bail!("{} isn't in the hosts {MANIFEST} lists for {}", host, m.id)
+        return Ok(());
     }
+    if host.rsplit_once(':').is_some_and(|(h, _)| is_loopback(h)) {
+        bail!(
+            "{host} isn't in the hosts {MANIFEST} lists for {} (loopback hosts need their port in hosts, e.g. \"localhost:8080\")",
+            m.id
+        );
+    }
+    bail!("{host} isn't in the hosts {MANIFEST} lists for {}", m.id)
 }
 
 pub fn http(m: &Manifest, req: &HttpRequest) -> Result<HttpResponse> {
@@ -391,9 +442,116 @@ mod tests {
         assert_eq!(https_host("https://API.spotify.com:443?x").as_deref(), Some("api.spotify.com"));
         assert_eq!(https_host("http://api.spotify.com/"), None);
         assert_eq!(https_host("https://evil.com@api.spotify.com/"), None);
-        assert_eq!(allowed_host("http://127.0.0.1:8080/status").as_deref(), Some("127.0.0.1"));
-        assert_eq!(allowed_host("http://localhost:8080/api").as_deref(), Some("localhost"));
+        assert_eq!(allowed_host("http://127.0.0.1:8080/status").as_deref(), Some("127.0.0.1:8080"));
+        assert_eq!(allowed_host("http://localhost:8080/api").as_deref(), Some("localhost:8080"));
         assert_eq!(allowed_host("http://evil.com/"), None);
+    }
+
+    fn manifest_with_hosts(hosts: &str) -> Manifest {
+        serde_json::from_str(&format!(r#"{{"id":"t","name":"T","hosts":{hosts}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn loopback_hosts_require_matching_port() {
+        let m = manifest_with_hosts(r#"["localhost:8080"]"#);
+        assert!(check_host(&m, "http://localhost:8080/api").is_ok());
+        assert!(check_host(&m, "http://LOCALHOST:8080/api").is_ok());
+        assert!(check_host(&m, "https://localhost:8080/api").is_ok());
+        let err = check_host(&m, "http://localhost:9090/api").unwrap_err().to_string();
+        assert!(err.contains("port") && err.contains("hosts") && err.contains("localhost:8080"), "{err}");
+        // localhost and 127.0.0.1 are not interchangeable.
+        assert!(check_host(&m, "http://127.0.0.1:8080/api").is_err());
+        assert!(check_host(&m, "http://[::1]:8080/api").is_err());
+
+        let ip = manifest_with_hosts(r#"["127.0.0.1:8080"]"#);
+        assert!(check_host(&ip, "http://127.0.0.1:8080/status").is_ok());
+        assert!(check_host(&ip, "https://127.0.0.1:8080/status").is_ok());
+        assert!(check_host(&ip, "http://127.0.0.1:9090/status").is_err());
+        assert!(check_host(&ip, "http://localhost:8080/status").is_err());
+
+        let upper = manifest_with_hosts(r#"["LOCALHOST:8080"]"#);
+        assert!(check_host(&upper, "http://localhost:8080/api").is_ok());
+    }
+
+    #[test]
+    fn bare_loopback_entries_allow_nothing() {
+        let bare = manifest_with_hosts(r#"["localhost","127.0.0.1","[::1]"]"#);
+        for url in [
+            "http://localhost:8080/api",
+            "http://localhost/",
+            "https://localhost/",
+            "https://localhost:8443/",
+            "http://127.0.0.1:8080/",
+            "http://127.0.0.1/",
+            "http://[::1]:8080/",
+            "http://[::1]/",
+        ] {
+            let err = check_host(&bare, url).unwrap_err().to_string();
+            assert!(err.contains("port") && err.contains("hosts") && err.contains("localhost:8080"), "{url}: {err}");
+        }
+    }
+
+    #[test]
+    fn loopback_default_ports_and_ipv6() {
+        let http_default = manifest_with_hosts(r#"["localhost:80","127.0.0.1:80","[::1]:80"]"#);
+        assert!(check_host(&http_default, "http://localhost/").is_ok());
+        assert!(check_host(&http_default, "http://localhost?x=1").is_ok());
+        assert!(check_host(&http_default, "http://127.0.0.1/").is_ok());
+        assert!(check_host(&http_default, "http://[::1]/").is_ok());
+        assert!(check_host(&http_default, "https://localhost/").is_err());
+        assert!(check_host(&http_default, "https://127.0.0.1/").is_err());
+        assert!(check_host(&http_default, "https://[::1]/").is_err());
+
+        let https_default = manifest_with_hosts(r#"["localhost:443","127.0.0.1:443","[::1]:443"]"#);
+        assert!(check_host(&https_default, "https://localhost/").is_ok());
+        assert!(check_host(&https_default, "https://127.0.0.1/").is_ok());
+        assert!(check_host(&https_default, "https://[::1]/").is_ok());
+        assert!(check_host(&https_default, "http://localhost/").is_err());
+
+        let v6 = manifest_with_hosts(r#"["[::1]:8080"]"#);
+        assert!(check_host(&v6, "http://[::1]:8080/api").is_ok());
+        assert!(check_host(&v6, "https://[::1]:8080/api").is_ok());
+        assert!(check_host(&v6, "http://[::1]:9090/api").is_err());
+        assert!(check_host(&v6, "http://[::1]/").is_err());
+        assert!(check_host(&v6, "http://localhost:8080/").is_err());
+        assert!(check_host(&v6, "http://127.0.0.1:8080/").is_err());
+    }
+
+    #[test]
+    fn invalid_ports_at_signs_and_normal_hosts() {
+        let m = manifest_with_hosts(r#"["localhost:80","localhost:443","localhost:8080","127.0.0.1:8080","[::1]:8080","api.spotify.com"]"#);
+        for bad in [
+            "http://localhost:/",
+            "https://localhost:/",
+            "http://localhost:",
+            "http://localhost:0/",
+            "https://localhost:0/",
+            "http://localhost:65536/",
+            "http://localhost:99999/",
+            "http://localhost:abc/",
+            "http://localhost:+8080/",
+            "http://127.0.0.1:/",
+            "http://127.0.0.1:0/",
+            "http://127.0.0.1:65536/",
+            "http://127.0.0.1:abc/",
+            "http://[::1]:/",
+            "http://[::1]:0/",
+            "http://[::1]:65536/",
+            "http://[::1]:abc/",
+            "http://evil.com@localhost:8080/",
+            "http://localhost:8080@evil.com/",
+            "https://user@localhost:8080/",
+            "https://evil.com@api.spotify.com/",
+            "http://api.spotify.com/v1/me",
+            "http://api.spotify.com:80/v1/me",
+            "https://other.example.com/",
+        ] {
+            assert!(check_host(&m, bad).is_err(), "{bad} should be refused");
+        }
+        assert!(check_host(&m, "https://api.spotify.com/v1/me").is_ok());
+        assert!(check_host(&m, "https://API.spotify.com/v1/me").is_ok());
+        assert!(check_host(&m, "https://api.spotify.com:443/v1/me").is_ok());
+        assert!(check_host(&m, "https://api.spotify.com:8443/v1/me").is_ok());
     }
 
     #[test]
