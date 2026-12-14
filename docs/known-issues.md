@@ -24,7 +24,7 @@ From the code audit on 2026-11-10. Each item says what goes wrong in plain words
 
 | # | Kind | What goes wrong | Where | Fix |
 |---|---|---|---|---|
-| 14 | Risky (Windows, not tested) | Editing the tags of the song that's playing likely fails: the decoder holds the file open and Windows won't replace an open file. | `meta.rs`: `save_safely` | Release the file first, or retry after the track ends. |
+| 14 | Risky (Windows, exFAT and FAT drives, not tested) | Editing the tags of the song that's playing may fail on a USB stick or a network share: the decoder holds the file open, and Windows can only replace an open file on some file systems. The original file is left as it was. It works on NTFS and ReFS (tested 2026-12-14). | `meta.rs`: `save_safely` | Release the file first, or retry after the track ends. |
 | 15 | Risky (low) | Output devices that only take 24-bit, 8-bit or 64-bit samples are refused. `.mp4` videos in a music folder are scanned as songs. Changes within the same second as the last scan are missed. | `kaseki.rs`: `Output::open`, `meta.rs`: `AUDIO_EXTS`, `file_mtime` | Add the formats; check for an audio-only file; compare size too. |
 | 16 | Style | `import_m3u` repeats the importer's playlist reader without its fallback for old Windows-encoded files. `lib.rs` holds all its commands in one file. Logs go only to the terminal, so a user can't send one. `db::playlist` loads every playlist to find one. | `lib.rs`, `db.rs` | Reuse `importer::read_m3u`; split commands by area; write a log file. |
 

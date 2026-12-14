@@ -309,6 +309,43 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Needs ffmpeg. Editing the song that's playing works (on Windows, not every file
+    /// system lets an open file be replaced), and the rest of it still plays.
+    #[test]
+    fn tags_can_be_edited_while_the_song_plays() {
+        let dir = std::env::temp_dir().join(format!("hc-tags-playing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for ext in ["mp3", "flac", "m4a", "ogg", "wav"] {
+            let path = dir.join(format!("t.{ext}"));
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error", "-f", "lavfi", "-i", "anoisesrc=duration=20:seed=1", "-metadata", "title=Old"])
+                .args(if ext == "ogg" { &["-c:a", "vorbis", "-strict", "-2", "-ac", "2"][..] } else { &[][..] })
+                .arg(&path)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                eprintln!("skipping: ffmpeg couldn't make a .{ext}");
+                continue;
+            }
+            let play = |src: &mut crate::kaseki::Source| src.decode_next().map(|(s, ch, _)| s.len() / ch);
+            let mut whole = crate::kaseki::Source::open(path.to_str().unwrap()).unwrap();
+            let expected: usize = std::iter::from_fn(|| play(&mut whole)).sum();
+            drop(whole);
+
+            let mut playing = crate::kaseki::Source::open(path.to_str().unwrap()).unwrap();
+            let mut frames = play(&mut playing).unwrap();
+            // Long enough that the tags and audio after them move in the file.
+            let edit = TagEdit { title: Some("New".into()), comment: Some("x".repeat(100_000)), ..Default::default() };
+            write_tags(&path, &edit).unwrap_or_else(|e| panic!("{ext}: {e:#}"));
+            assert_eq!(read_track(&path).unwrap().title, "New", "{ext}");
+            frames += std::iter::from_fn(|| play(&mut playing)).sum::<usize>();
+            assert!(!playing.cut, "{ext}: playback broke off");
+            assert_eq!(frames, expected, "{ext}: the rest still plays");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn replaygain_values_parse() {
         assert_eq!(number("-6.54 dB"), Some(-6.54));
