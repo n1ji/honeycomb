@@ -4,7 +4,7 @@ A fast, library-focused desktop music player for macOS and Windows, built with [
 
 **Website:** [honeycomb.n1ji.dev](https://honeycomb.n1ji.dev)
 
-> **Status:** early alpha. Expect rough edges, and keep a backup of anything you care about.
+> **Status:** early alpha. Expect rough edges, and keep a backup of anything you care about. I have finals right now so i won't update this branch that much for now, bug reports and feature requests will be looked at though!
 
 ## Download
 
