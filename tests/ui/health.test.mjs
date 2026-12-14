@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "rolldown";
 
 // health.ts is TypeScript with app imports; bundle it into one plain module first.
-const out = await build({ input: new URL("../../src/health.ts", import.meta.url).pathname, write: false, output: { format: "esm" } });
+const out = await build({ input: fileURLToPath(new URL("../../src/health.ts", import.meta.url)), write: false, output: { format: "esm" } });
 const file = join(mkdtempSync(join(tmpdir(), "hc-health-")), "health.mjs");
 writeFileSync(file, out.output[0].code);
 const { checkLibrary } = await import(pathToFileURL(file).href);
