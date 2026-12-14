@@ -233,8 +233,22 @@ fn https_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// The host of an https:// URL (or http:// on loopback), without a port.
+fn allowed_host(url: &str) -> Option<String> {
+    if let Some(h) = https_host(url) {
+        return Some(h);
+    }
+    let rest = url.strip_prefix("http://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h).to_ascii_lowercase();
+    (host == "127.0.0.1" || host == "localhost").then_some(host)
+}
+
 pub fn check_host(m: &Manifest, url: &str) -> Result<()> {
-    let host = https_host(url).ok_or_else(|| anyhow!("plugins can only make https:// requests"))?;
+    let host = allowed_host(url).ok_or_else(|| anyhow!("plugins can only make https:// requests (or http:// to localhost)"))?;
     if m.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
         Ok(())
     } else {
@@ -377,6 +391,9 @@ mod tests {
         assert_eq!(https_host("https://API.spotify.com:443?x").as_deref(), Some("api.spotify.com"));
         assert_eq!(https_host("http://api.spotify.com/"), None);
         assert_eq!(https_host("https://evil.com@api.spotify.com/"), None);
+        assert_eq!(allowed_host("http://127.0.0.1:8080/status").as_deref(), Some("127.0.0.1"));
+        assert_eq!(allowed_host("http://localhost:8080/api").as_deref(), Some("localhost"));
+        assert_eq!(allowed_host("http://evil.com/"), None);
     }
 
     #[test]
