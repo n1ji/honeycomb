@@ -88,27 +88,36 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, np: Option<NowPlaying>) {
         Some(n) => eprintln!("media state: {} \"{}\"", if n.playing { "playing" } else { "paused" }, n.title),
         None => eprintln!("media state: stopped"),
     }
+    #[cfg(windows)]
+    let np = np.map(|n| NowPlaying { cover_url: n.cover_url.or_else(|| icon_url(app)), ..n });
     let _ = app.run_on_main_thread(move || {
         CONTROLS.with(|c| {
             let mut c = c.borrow_mut();
             let Some(controls) = c.as_mut() else { return };
             let result = match &np {
-                Some(np) => controls
-                    .set_metadata(MediaMetadata {
+                Some(np) => {
+                    let metadata = |cover_url| MediaMetadata {
                         title: Some(&np.title),
                         artist: Some(&np.artist),
                         album: Some(&np.album),
-                        cover_url: np.cover_url.as_deref(),
+                        cover_url,
                         duration: Some(Duration::from_secs_f64(np.duration.max(0.0))),
-                    })
-                    .and_then(|_| {
-                        let progress = Some(MediaPosition(Duration::from_secs_f64(np.position.max(0.0))));
-                        controls.set_playback(if np.playing {
-                            MediaPlayback::Playing { progress }
-                        } else {
-                            MediaPlayback::Paused { progress }
-                        })
-                    }),
+                    };
+                    let mut shown = controls.set_metadata(metadata(np.cover_url.as_deref()));
+                    if let (Err(e), Some(url)) = (&shown, &np.cover_url) {
+                        // A cover the OS can't load mustn't hide the song.
+                        eprintln!("media controls can't show the cover {url}: {e:?}");
+                        shown = controls.set_metadata(metadata(None));
+                    }
+                    // The media keys need the right state even if the song can't be shown.
+                    let progress = Some(MediaPosition(Duration::from_secs_f64(np.position.max(0.0))));
+                    let state = controls.set_playback(if np.playing {
+                        MediaPlayback::Playing { progress }
+                    } else {
+                        MediaPlayback::Paused { progress }
+                    });
+                    shown.and(state)
+                }
                 None => controls.set_playback(MediaPlayback::Stopped),
             };
             if let Err(e) = result {
@@ -157,16 +166,33 @@ fn prune_covers(dir: &std::path::Path, keep: usize) {
     }
 }
 
+/// Honeycomb's icon, for songs without a cover: on Windows souvlaki leaves the
+/// last song's cover up when there's no new one.
+#[cfg(windows)]
+fn icon_url<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let dir = app.path().app_cache_dir().ok()?.join("now-playing");
+    let file = dir.join("no-cover.png");
+    if !file.is_file() {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&file, include_bytes!("../icons/128x128@2x.png")).ok()?;
+    }
+    Some(file_url(&file))
+}
+
+/// souvlaki hands everything after `file://` to Windows as a path, so it has to
+/// be a plain one: backslashes, no extra slash in front, nothing escaped.
+#[cfg(windows)]
+fn file_url(path: &std::path::Path) -> String {
+    format!("file://{}", path.to_string_lossy().replace('/', "\\"))
+}
+
+#[cfg(not(windows))]
 fn file_url(path: &std::path::Path) -> String {
     let p = path.to_string_lossy();
     let mut url = String::from("file://");
-    if !p.starts_with('/') {
-        url.push('/'); // Windows: file:///C:/...
-    }
     for b in p.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => url.push(b as char),
-            b'\\' => url.push('/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => url.push(b as char),
             _ => url.push_str(&format!("%{b:02X}")),
         }
     }
@@ -196,6 +222,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn covers_are_plain_windows_paths() {
+        assert_eq!(
+            super::file_url(std::path::Path::new(r"C:\Users\a b\now-playing/7.img")),
+            r"file://C:\Users\a b\now-playing\7.img"
+        );
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn file_urls_are_escaped() {
         assert_eq!(

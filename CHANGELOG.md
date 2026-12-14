@@ -10,6 +10,7 @@ and uses it as the GitHub release notes.
 - New plugin: **Sound analysis**. It listens to your songs in the background and works out their tempo. Turn it on in Settings → Plugins, then right-click the column headers to show the new **BPM** column; smart playlists have a BPM rule too, and Endless queue uses it to keep a similar pace. Everything is measured on your computer. For songs on a server, Honeycomb downloads one small minute from the middle of each (about half a megabyte), after the songs on your computer are done. Half and double tempo (70 and 140) get mixed up sometimes. It also scores **Grit** (distortion), **Punch** (how hard the drums hit) and **Density** (how full the sound is) from 0 to 100, each with its own column and smart rule.
 - Skipping through songs quickly doesn't lag anymore. Each skip shows up right away, and only the song you land on gets opened. Before, every song on the way was opened first, and songs on a server even started downloading.
 - Editing tags works on Windows now. Saving used to fail with "Access is denied" (your files weren't harmed).
+- Media keys and the Windows Now Playing display work for songs with a cover now. Before, Windows showed nothing for them, and pause didn't pause.
 
 ## 0.3.0, 2026-11-30
 
