@@ -141,6 +141,10 @@ src-tauri/src/
   db.rs              SQLite library database
 ```
 
+## How it's made
+
+I build Honeycomb with help from AI tools (Claude and Google's Antigravity), and they write a good part of the code. What it should be is up to me: I decide what goes in, how it should look and feel and where it's headed, and I check every commit. So it's not a "Claude, make me an app that blows up, make no mistakes" kind of project. It's the music player I want to use myself, and if something in it is broken, that's on me, so please [tell me](https://github.com/n1ji/honeycomb/issues).
+
 ## Contributing
 
 Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Changes to Kaseki and the shared library code need a one-time [contributor agreement](CLA.md); the rest of Honeycomb doesn't.
