@@ -160,6 +160,22 @@ Kept to what 1.0 needs. Nice-to-haves moved to "Later"; drag to reorder was done
 
 **Done when:** a 1.0 beta is announced to Mac and Linux music library users.
 
+## Showing it to people (decided 2026-12-14)
+
+Small steps first, the big launch at 1.0. Nothing here before finals are over.
+
+1. **Release what's on `dev`.** 0.3.0 can't save tags on Windows, and its Now Playing breaks there for songs with a cover; both are fixed on `dev`. Go through `docs/release-testing.md` on the Mac and the Windows PC.
+2. **Check before inviting anyone:**
+   - A week of daily use with a big, messy, real library. Back it up first, and test tag edits and sync deletes on a copy.
+   - The real media keys on a Windows keyboard, and Now Playing on the Mac after the Windows fix.
+   - Honeycomb didn't reopen on Windows after being force-closed (a WebView2 process was stuck). Find out if a crash does the same, and show a message instead of nothing.
+   - The download page explains the security warning on the unsigned Mac build.
+3. **Invite 10 to 20 people** who'd really use it, for example from the Navidrome and self-hosting communities (check their rules on self-promotion). Call it an early alpha and ask what stopped them from switching.
+4. **Fix what they run into,** importing, tags and sync first, since those touch people's own music.
+5. **The big launch stays with 1.0** (Month 6).
+
+**Done when:** a few people who aren't us use Honeycomb as their main player.
+
 ---
 
 ## Later (not in these 6 months)
