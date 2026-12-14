@@ -37,6 +37,7 @@ jobs:
 
       - run: npm ci
       - run: npm run test:plugins
+      - run: npm run test:ui
       # Type-checks the UI and builds it; the Rust crate embeds the result.
       - run: npm run build
       - run: cargo test
@@ -71,6 +72,7 @@ jobs:
           workspaces: src-tauri -> target
 
       - run: npm ci
+      - run: npm run test:ui
       # The Rust crate embeds the built UI.
       - run: npm run build
       - run: cargo test
