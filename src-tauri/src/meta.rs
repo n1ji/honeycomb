@@ -256,7 +256,8 @@ fn save_safely(tagged: &lofty::file::TaggedFile, path: &Path) -> Result<()> {
         tagged
             .save_to_path(&tmp, WriteOptions::default())
             .with_context(|| format!("saving {}", path.display()))?;
-        fs::File::open(&tmp)?.sync_all()?;
+        // Windows only flushes files opened for writing.
+        fs::File::options().write(true).open(&tmp)?.sync_all()?;
         fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
     };
