@@ -34,5 +34,27 @@ fn main() {
             println!("cargo:rerun-if-changed={p}");
         }
     }
-    tauri_build::build()
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows_attributes()))
+        .expect("tauri-build failed");
+}
+
+/// The message box in comctl32 that the app links to only exists in version 6,
+/// which Windows loads for programs whose manifest asks for it. tauri-build puts
+/// that manifest in the app but not in test programs, which then can't start.
+///
+/// Cargo can't pass linker arguments to a library's unit tests alone, so with
+/// MSVC the linker embeds the manifest in everything built here, and tauri-build
+/// leaves its own out: two manifests in one program are a link error.
+fn windows_attributes() -> tauri_build::WindowsAttributes {
+    let target = |key: &str| std::env::var(key).unwrap_or_default();
+    if target("CARGO_CFG_TARGET_OS") != "windows" || target("CARGO_CFG_TARGET_ENV") != "msvc" {
+        return tauri_build::WindowsAttributes::new();
+    }
+    let manifest = Path::new(&target("CARGO_MANIFEST_DIR")).join("windows-app-manifest.xml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    // Only what the file says, without the linker's own administrator-rights section.
+    println!("cargo:rustc-link-arg=/MANIFESTUAC:NO");
+    tauri_build::WindowsAttributes::new_without_app_manifest()
 }

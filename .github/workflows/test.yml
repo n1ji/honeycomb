@@ -43,3 +43,37 @@ jobs:
         working-directory: src-tauri
       - run: cargo test
         working-directory: crates/hakari
+
+  # The app ships on Windows too, where files, paths and linking work differently.
+  test-windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # For the tag and engine tests, which skip themselves without it. The second
+      # line fails the job if it isn't there.
+      - name: ffmpeg
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+      # The Rust crate embeds the built UI.
+      - run: npm run build
+      - run: cargo test
+        working-directory: src-tauri
+      - run: cargo test
+        working-directory: crates/hakari

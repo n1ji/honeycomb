@@ -496,7 +496,9 @@ pub(crate) mod tests {
             "cd '{}' && openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 1 -subj /CN=test 2>/dev/null && openssl pkcs12 -export -inkey k.pem -in c.pem -out t.p12 -passout pass:pw 2>/dev/null",
             dir.display()
         );
-        if !std::process::Command::new("sh").args(["-c", &sh]).status().map(|s| s.success()).unwrap_or(false) {
+        // Git for Windows' shell would turn "/CN=test" into a file path.
+        let made = std::process::Command::new("sh").args(["-c", &sh]).env("MSYS_NO_PATHCONV", "1").status();
+        if !made.map(|s| s.success()).unwrap_or(false) {
             eprintln!("no openssl here, skipping");
             return;
         }
