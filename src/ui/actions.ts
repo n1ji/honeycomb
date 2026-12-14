@@ -5,6 +5,7 @@ import { store } from "../store";
 import { starsText, toast } from "../util";
 import { promptText } from "./dialogs";
 import { MenuItem, openMenu, SEP } from "./menu";
+import { listenView, mode } from "./mode";
 import { openSmartEditor } from "./smarteditor";
 import { openTagEditor } from "./tageditor";
 import { openSync, SyncPick } from "./sync";
@@ -16,6 +17,31 @@ export async function run(fn: () => Promise<unknown>) {
   } catch (e) {
     toast(String(e), true);
   }
+}
+
+/** Play or pause the queue, or start the list on screen when the queue is empty. */
+export async function playPause() {
+  if (!store.queue.trackIds.length) {
+    if (mode() === "advanced") {
+      if (store.view.kind !== "queue" && store.visible.length) {
+        let index = 0;
+        if (store.selection.size) {
+          let min = Infinity;
+          for (const i of store.selection) if (i >= 0 && i < store.visible.length && i < min) min = i;
+          if (min < Infinity) index = min;
+        }
+        await store.playVisible(index);
+        return;
+      }
+    } else {
+      const ids = await listenView.pageIds();
+      if (ids.length) {
+        await api.load(ids, 0);
+        return;
+      }
+    }
+  }
+  await api.cmd("toggle");
 }
 
 /**

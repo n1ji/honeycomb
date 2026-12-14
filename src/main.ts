@@ -4,7 +4,7 @@ import { perfEnabled, runBenchmark } from "./perf";
 import { loadPlugins, pluginFailures } from "./plugins";
 import { store } from "./store";
 import { $, modKey, toast } from "./util";
-import { run } from "./ui/actions";
+import { playPause, run } from "./ui/actions";
 import { mountBrowser, mountToolbar } from "./ui/browser";
 import { mountNowPlaying, mountPlayerBar } from "./ui/playerbar";
 import { applyLayout, mountSplitters } from "./ui/layout";
@@ -172,7 +172,7 @@ async function main() {
     if (typing || document.querySelector(".backdrop")) return;
     if (e.key === " ") {
       e.preventDefault();
-      run(() => api.cmd("toggle"));
+      run(playPause);
     } else if (modKey(e) && e.key === "ArrowRight") {
       run(() => api.cmd("next"));
     } else if (modKey(e) && e.key === "ArrowLeft") {

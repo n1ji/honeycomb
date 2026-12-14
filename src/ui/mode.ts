@@ -24,6 +24,9 @@ export const toggleMode = () => setMode(mode() === "listening" ? "advanced" : "l
 /** Filled in by Listening mode, so the player bar can open its Now Playing view. */
 export const nowView = { toggle: () => {} };
 
+/** Filled in by Listening mode, so Play with an empty queue can start the page on screen. */
+export const listenView = { pageIds: async (): Promise<number[]> => [] };
+
 const SHORTCUT = `${isMac ? "⌘" : "Ctrl+"}L`;
 
 /** The two-way switch; one sits in each mode's chrome. */

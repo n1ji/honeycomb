@@ -6,7 +6,7 @@ import { openArtViewer } from "./artviewer";
 import { openPlayerBarCustomizer } from "./customize";
 import { icon, setIcon } from "./icons";
 import { mountLyrics } from "./lyrics";
-import { run, setLoved } from "./actions";
+import { playPause, run, setLoved } from "./actions";
 import { revealPlaying } from "./tracklist";
 import { openMenu } from "./menu";
 import { mode, nowView } from "./mode";
@@ -72,7 +72,7 @@ export function mountPlayerBar() {
   const art = artImg("pb-art");
   const title = h("div", { class: "pb-title" });
   const artist = h("div", { class: "pb-artist" });
-  const playBtn = h("button", { class: "pb-btn play", title: "Play/Pause (Space)", onclick: () => run(() => api.cmd("toggle")) }, icon("play"));
+  const playBtn = h("button", { class: "pb-btn play", title: "Play/Pause (Space)", onclick: () => run(playPause) }, icon("play"));
   const shuffleBtn = h("button", { class: "pb-btn small", title: "Shuffle" }, icon("shuffle"));
   const repeatBtn = h("button", { class: "pb-btn small", title: "Repeat" }, icon("repeat"));
   const pos = h("span", { class: "pb-time" }, "0:00");

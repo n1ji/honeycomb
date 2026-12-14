@@ -11,6 +11,7 @@ and uses it as the GitHub release notes.
 - Skipping through songs quickly doesn't lag anymore. Each skip shows up right away, and only the song you land on gets opened. Before, every song on the way was opened first, and songs on a server even started downloading.
 - Editing tags works on Windows now. Saving used to fail with "Access is denied" (your files weren't harmed).
 - Media keys and the Windows Now Playing display work for songs with a cover now. Before, Windows showed nothing for them, and pause didn't pause.
+- Pressing Play (or Space) with an empty queue now starts the list you're looking at, from the selected song if there is one.
 
 ## 0.3.0, 2026-11-30
 

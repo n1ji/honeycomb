@@ -8,7 +8,7 @@ import { saveSetting } from "./layout";
 import { Album, albumKey, albumTitle, Artist, artistName, library, splitArtists, Library } from "./listenlib";
 import { mountNowView } from "./listennow";
 import { MenuItem, openMenu, SEP } from "./menu";
-import { mode, modeSwitch, nowView, setMode } from "./mode";
+import { listenView, mode, modeSwitch, nowView, setMode } from "./mode";
 import { openSettings } from "./settings";
 import { openLibrariesMenu } from "./sidebar";
 import { openStats } from "./stats";
@@ -27,6 +27,8 @@ type AlbumSort = keyof typeof ALBUM_SORTS;
 interface PageView {
   el: HTMLElement;
   grid?: VGrid;
+  /** Songs this page starts when Play is pressed with an empty queue. */
+  ids?: () => number[] | Promise<number[]>;
 }
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
@@ -110,6 +112,14 @@ export function mountListening() {
     thumb: (t) => library().byKey.get(albumKey(t))?.artId ?? (t.hasArt ? t.id : null),
   });
   nowView.toggle = now.toggle;
+  listenView.pageIds = async () => {
+    if (dirty || redraw) {
+      if (redraw) cancelAnimationFrame(redraw);
+      redraw = 0;
+      draw();
+    }
+    return (await current.ids?.()) ?? [];
+  };
 
   // ---------- navigation ----------
 
@@ -226,6 +236,7 @@ export function mountListening() {
   }
 
   const idsOfArtist = (a: Artist) => a.albums.flatMap((al) => al.ids);
+  const unique = (ids: number[]) => [...new Set(ids)];
 
   /** One link per credited artist; a name with no page of its own goes to `fallback`. */
   const artistLinks = (names: string, cls: string, fallback?: string) =>
@@ -385,7 +396,7 @@ export function mountListening() {
       render: (i) => albumTile(list[i]),
       empty: emptyText("albums"),
     });
-    return { el: grid.el, grid };
+    return { el: grid.el, grid, ids: () => unique(list.flatMap((a) => a.ids)) };
   }
 
   function artistsTab(): PageView {
@@ -412,7 +423,7 @@ export function mountListening() {
       },
       empty: emptyText("artists"),
     });
-    return { el: grid.el, grid };
+    return { el: grid.el, grid, ids: () => unique(list.flatMap(idsOfArtist)) };
   }
 
   const managePlaylist = (p: Playlist) => async () => {
@@ -468,7 +479,11 @@ export function mountListening() {
       },
       empty: () => (query ? `No playlists match “${search.value.trim()}”.` : "No playlists yet. Right-click an album or a song and choose Add to playlist."),
     });
-    return { el: grid.el, grid };
+    return {
+      el: grid.el,
+      grid,
+      ids: async () => unique((await Promise.all(list.map((p) => idsOfPlaylist(p.id)))).flat()),
+    };
   }
 
   // ---------- song rows ----------
@@ -548,7 +563,7 @@ export function mountListening() {
     const ids = query ? results().songs : library().songs;
     const shuffle = h("button", { class: "btn", type: "button", onclick: () => play(shuffled(ids)) }, "Shuffle all");
     const grid = songList(ids, summary(plural(ids.length, "song"), ids.length > 1 ? shuffle : null), { empty: emptyText("songs") });
-    return { el: grid.el, grid };
+    return { el: grid.el, grid, ids: () => ids };
   }
 
   // ---------- album, artist and playlist pages ----------
@@ -599,6 +614,7 @@ export function mountListening() {
     const a = library().byKey.get(key);
     if (!a) return gone("album");
     const art = cover(a.artId, albumTitle(a), false);
+    const ids = () => a.ids;
     const head = hero({
       art,
       title: albumTitle(a),
@@ -606,11 +622,11 @@ export function mountListening() {
         h("span", {}, ...artistLinks(a.artist, "ln-link accent")),
         h("span", { class: "muted" }, albumMark(a), [a.year, plural(a.ids.length, "song"), fmtTotal(a.duration)].filter(Boolean).join(" · ")),
       ],
-      ids: () => a.ids,
+      ids,
       more: (e) => albumMenu(e, a, true),
     });
     const grid = songList(a.ids, head, { numbered: true, album: a, empty: () => "" });
-    return { el: grid.el, grid };
+    return { el: grid.el, grid, ids };
   }
 
   function artistPage(name: string): PageView {
@@ -618,11 +634,12 @@ export function mountListening() {
     const a = lib.byName.get(name) ?? lib.byName.get(splitArtists(name)[0]);
     if (!a) return gone("artist");
     const albums = [...a.albums].sort((x, y) => (x.year ?? 9999) - (y.year ?? 9999) || collator.compare(x.title, y.title));
+    const ids = () => albums.flatMap((al) => al.ids);
     const head = hero({
       art: cover(a.artId, artistName(a.name), false),
       title: artistName(a.name),
       lines: [h("span", { class: "muted" }, `${plural(a.albums.length, "album")} · ${plural(a.songs, "song")}`)],
-      ids: () => albums.flatMap((al) => al.ids),
+      ids,
       more: (e) => {
         e.preventDefault();
         openSongMenu(e.clientX, e.clientY, idsOfArtist(a), { manage: manageGroup(a.name) });
@@ -635,14 +652,14 @@ export function mountListening() {
       count: () => albums.length,
       render: (i) => albumTile(albums[i], albums[i].year ? String(albums[i].year) : ""),
     });
-    return { el: grid.el, grid };
+    return { el: grid.el, grid, ids };
   }
 
   function playlistPage(id: number): PageView {
     const p = store.playlists.find((x) => x.id === id);
     if (!p) return gone("playlist");
     const box = h("div", { class: "ln-fill" });
-    const view: PageView = { el: box };
+    const view: PageView = { el: box, ids: () => idsOfPlaylist(id) };
     void run(async () => {
       const ids = await idsOfPlaylist(id);
       if (current !== view) return;
