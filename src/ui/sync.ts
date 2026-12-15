@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlbumPick, api, SyncConvert, SyncProfile, SyncReport } from "../api";
+import { notifyDevicePlays } from "../plugins";
 import { store } from "../store";
 import { h, toast } from "../util";
 import { run } from "./actions";
@@ -19,10 +20,27 @@ function savedProfiles(): SyncProfile[] {
 }
 
 async function saveProfile(p: SyncProfile) {
+  const stored: SyncProfile = { ...p, rockboxOffsetMin: p.rockboxOffsetMin ?? null };
+  delete stored.localOffsetMin;
   const list = savedProfiles().filter((q) => q.dest !== p.dest);
-  list.unshift(p);
+  list.unshift(stored);
   store.settings[SETTING] = JSON.stringify(list);
   await api.setSetting(SETTING, store.settings[SETTING]);
+}
+
+function rockboxOffsetOptions(): HTMLOptionElement[] {
+  const out = [
+    h("option", { value: "" }, "Same time zone as this computer"),
+    h("option", { value: "0" }, "UTC"),
+  ];
+  for (let min = -12 * 60; min <= 14 * 60; min += 15) {
+    if (min === 0) continue;
+    const sign = min < 0 ? "\u2212" : "+";
+    const abs = Math.abs(min);
+    const label = `UTC${sign}${Math.floor(abs / 60)}:${String(abs % 60).padStart(2, "0")}`;
+    out.push(h("option", { value: String(min) }, label));
+  }
+  return out;
 }
 
 listen<{ dest: string; copied: number }>("sync-folder-updated", (e) =>
@@ -77,10 +95,25 @@ export function openSync(pick?: SyncPick) {
   let forget = () => {};
   const m = modal("Sync to a device", { wide: true, onCancel: () => forget() });
   const saved = savedProfiles();
-  let p: SyncProfile = withPick(saved[0] ?? { dest: "", wholeLibrary: false, playlists: [], removeUnselected: true }, pick);
+  let p: SyncProfile = withPick(saved[0] ?? { dest: "", wholeLibrary: false, playlists: [], removeUnselected: true, rockboxOffsetMin: null }, pick);
+
+  // `.field` sets its own display, which beats the hidden attribute.
+  const show = (el: HTMLElement, on: boolean) => (el.style.display = on ? "" : "none");
 
   const destLabel = h("span", {});
   const destInfo = h("p", { class: "muted" });
+  const rockboxOffset = h("select", { class: "input" }, ...rockboxOffsetOptions());
+  const rockboxClock = h(
+    "div",
+    {},
+    h("label", { class: "field inline" }, h("span", {}, "Player's clock"), rockboxOffset),
+    h(
+      "p",
+      { class: "muted" },
+      "Rockbox doesn't know about time zones. Pick what the player's clock is set to, so plays get the right time on Last.fm and ListenBrainz.",
+    ),
+  );
+  show(rockboxClock, false);
   const lists = h("div", { class: "sync-lists" });
   const groups = h("div", { class: "sync-lists" });
   const whole = h("input", { type: "checkbox" });
@@ -120,14 +153,18 @@ export function openSync(pick?: SyncPick) {
     destLabel.title = p.dest;
     syncBtn.disabled = !p.dest;
     if (!p.dest) {
+      show(rockboxClock, false);
       destInfo.textContent = "Choose the drive, or a folder on it, where the music should go.";
       return;
     }
-    const t = await api.syncTarget(p.dest);
+    const dest = p.dest;
+    const [t, isRockbox] = await Promise.all([api.syncTarget(dest), api.syncIsRockbox(dest)]);
+    if (p.dest !== dest) return;
+    show(rockboxClock, isRockbox);
     // A folder on this computer keeps up with the servers unless told otherwise.
     if (p.autoUpdate === undefined) p.autoUpdate = t.exists && t.local;
     autoUpdate.checked = p.autoUpdate;
-    show(autoField, t.local || p.autoUpdate);
+    show(autoField, !isRockbox && (t.local || p.autoUpdate));
     destInfo.textContent = !t.exists
       ? "Not connected right now."
       : [
@@ -139,8 +176,6 @@ export function openSync(pick?: SyncPick) {
           .join(" ");
   };
 
-  // `.field` sets its own display, which beats the hidden attribute.
-  const show = (el: HTMLElement, on: boolean) => (el.style.display = on ? "" : "none");
   const renderConvert = () => {
     if (p.convert) lastConvert = p.convert;
     convertOn.checked = !!p.convert;
@@ -172,6 +207,7 @@ export function openSync(pick?: SyncPick) {
   const renderLists = () => {
     whole.checked = p.wholeLibrary;
     remove.checked = p.removeUnselected;
+    rockboxOffset.value = p.rockboxOffsetMin == null ? "" : String(p.rockboxOffsetMin);
     renderConvert();
     lists.replaceChildren(
       ...(store.playlists.length
@@ -208,6 +244,9 @@ export function openSync(pick?: SyncPick) {
     renderLists();
   });
   remove.addEventListener("change", () => (p.removeUnselected = remove.checked));
+  rockboxOffset.addEventListener("change", () => {
+    p.rockboxOffsetMin = rockboxOffset.value === "" ? null : Number(rockboxOffset.value);
+  });
   autoUpdate.addEventListener("change", () => {
     p.autoUpdate = autoUpdate.checked;
     run(() => saveProfile(p));
@@ -217,7 +256,7 @@ export function openSync(pick?: SyncPick) {
     run(async () => {
       const dir = await open({ directory: true, multiple: false, title: "Where should the music go?" });
       if (typeof dir !== "string") return;
-      p = withPick(savedProfiles().find((q) => q.dest === dir) ?? { ...p, dest: dir, autoUpdate: undefined }, pick);
+      p = withPick(savedProfiles().find((q) => q.dest === dir) ?? { ...p, dest: dir, autoUpdate: undefined, rockboxOffsetMin: null }, pick);
       renderLists();
       await describeDest();
     });
@@ -240,6 +279,7 @@ export function openSync(pick?: SyncPick) {
       saved.length > 1 ? h("label", { class: "field inline" }, h("span", {}, "Saved devices"), devices) : "",
       h("div", { class: "row" }, button("Choose…", chooseDest), destLabel),
       destInfo,
+      rockboxClock,
       h("h3", {}, "What to put on it"),
       h("label", { class: "check" }, whole, "The whole library"),
       lists,
@@ -276,7 +316,7 @@ export function openSync(pick?: SyncPick) {
     watchProgress();
     let report: SyncReport;
     try {
-      report = await api.syncRun(p);
+      report = await api.syncRun({ ...p, localOffsetMin: -new Date().getTimezoneOffset() || 0 });
     } catch (e) {
       watcher?.done(null);
       throw e;
@@ -285,7 +325,8 @@ export function openSync(pick?: SyncPick) {
       running = null;
       paintLabels();
     }
-    if (report.playsImported) await store.loadTracks(true);
+    if (report.playsImported || report.plays.length) await store.loadTracks(true);
+    if (report.plays.length) notifyDevicePlays(report.plays);
     if (watcher) watcher.done(report);
     else
       toast(
@@ -333,7 +374,7 @@ export function openSync(pick?: SyncPick) {
   function showReport(r: SyncReport) {
     const lines = [
       r.cancelled ? "Sync cancelled. What was copied so far is complete and stays on the device." : "Sync finished.",
-      `${plural(r.copied, "track")} ${p.convert ? "copied or converted" : "copied"} (${gb(r.bytesCopied)}), ${r.unchanged.toLocaleString()} already up to date, ${r.removed.toLocaleString()} removed.`,
+      `${plural(r.copied, "track")} ${p.convert ? "copied or converted" : "copied"}${r.copied ? ` (${gb(r.bytesCopied)})` : ""}, ${r.unchanged.toLocaleString()} already up to date, ${r.removed.toLocaleString()} removed.`,
       r.playlists ? `${plural(r.playlists, "playlist")} written.` : "",
       r.playsImported ? `${plural(r.playsImported, "play")} from the player added to your play counts.` : "",
     ].filter(Boolean);

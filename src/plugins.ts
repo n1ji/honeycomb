@@ -216,6 +216,16 @@ export function notifyLoved(tracks: Track[], loved: boolean) {
   }
 }
 
+export function notifyDevicePlays(plays: { trackId: number; playedAt: number }[]) {
+  const resolved: { track: Track; playedAt: number }[] = [];
+  for (const { trackId, playedAt } of plays) {
+    const track = store.tracks.get(trackId);
+    if (track) resolved.push({ track, playedAt });
+  }
+  if (!resolved.length) return;
+  active.forEach((p) => p.port.postMessage({ event: "devicePlays", plays: resolved }));
+}
+
 /** The plugin's own settings, without the `plugin.<id>.` in front. */
 function ownSettings(id: string): Record<string, string> {
   const prefix = `plugin.${id}.`;

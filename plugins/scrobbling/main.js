@@ -34,6 +34,7 @@ export async function activate(ctx) {
   const s = scrobbler;
   ctx.player.onNowPlaying((t) => void s.nowPlaying(t));
   ctx.player.onListened((t, playedAt) => void s.listened(t, playedAt));
+  ctx.player.onDevicePlays?.((plays) => void s.listenedMany(plays));
   ctx.library.onLoved((t, loved) => void s.love(t, loved));
   ctx.ui.addSettingsSection((el) => settings(ctx, s, el));
   // Send what's left from last time.
@@ -139,7 +140,7 @@ function settings(ctx, s, el) {
       h(
         "p",
         { class: "muted" },
-        "Songs longer than 30 seconds are scrobbled once you've heard half of them or 4 minutes. Scrobbles made offline are kept and sent later. Loving a song in Honeycomb loves it on Last.fm too, even for songs you don't scrobble. For ListenBrainz, copy your user token from listenbrainz.org/settings.",
+        "Songs longer than 30 seconds are scrobbled once you've heard half of them or 4 minutes. Scrobbles made offline are kept and sent later. Plays from a Rockbox player are scrobbled when you sync it, if this plugin is on. Loving a song in Honeycomb loves it on Last.fm too, even for songs you don't scrobble. For ListenBrainz, copy your user token from listenbrainz.org/settings.",
       ),
     );
     el.dataset.drawn = "1";

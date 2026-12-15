@@ -104,7 +104,7 @@ Sign-in, scrobbling and the offline queue were done in October.
 - Optional: import play counts from Last.fm for tracks that have none locally.
 - Loves on ListenBrainz too, synced both ways like Last.fm loves.
 - 🔧 Don't scrobble some music: leave out audiobooks, podcasts, or a genre or folder the user picks.
-- Rockbox scrobbling (moved up from Month 4): a UTC offset setting, so plays read from `playback.log` can be scrobbled.
+- 🔧 Rockbox scrobbling (moved up from Month 4): a UTC offset setting, so plays read from `playback.log` can be scrobbled.
 - 🔧 Skip-aware smart rules, from the listening history: "skipped more than 3 times", "skipped in the first 30 seconds", "not heard in 6 months".
 - 🔧 Listening stats: top artists, albums and songs by week, month or year, skip rate and listening time, all worked out on the computer from the listening history. Could become a year-end recap.
 - 🟡 Media keys and the system Now Playing controls (`media.rs`). Live in 0.1.1 and works on macOS, and now on Windows too (fixed on `dev` 2026-12-14: Windows was given the cover in a path format it refused). Pressing the real keys on a Windows keyboard hasn't been tried yet, Linux is still untested, and media keys sometimes going to a browser tab isn't confirmed fixed.

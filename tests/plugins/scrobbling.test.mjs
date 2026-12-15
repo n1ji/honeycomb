@@ -19,6 +19,7 @@ const json = (status, body) => ({ status, ok: status >= 200 && status < 300, tex
 function setup({ answer, secrets = {}, settings = {}, builtInKey = KEY } = {}) {
   const calls = [];
   const timers = [];
+  const sets = [];
   const store = { ...settings };
   const keychain = { ...secrets };
   const s = new Scrobbler({
@@ -27,7 +28,13 @@ function setup({ answer, secrets = {}, settings = {}, builtInKey = KEY } = {}) {
       calls.push(call);
       return (answer ?? defaultAnswer)(call);
     },
-    settings: { get: (k) => store[k], set: async (k, v) => void (store[k] = v) },
+    settings: {
+      get: (k) => store[k],
+      set: async (k, v) => {
+        sets.push(k);
+        store[k] = v;
+      },
+    },
     secrets: {
       get: async (k) => keychain[k] ?? null,
       set: async (k, v) => void (keychain[k] = v),
@@ -39,7 +46,7 @@ function setup({ answer, secrets = {}, settings = {}, builtInKey = KEY } = {}) {
     clearTimeout: () => {},
     log: () => {},
   });
-  return { s, calls, timers, store, keychain };
+  return { s, calls, timers, sets, store, keychain };
 }
 
 function defaultAnswer(call) {
@@ -504,4 +511,152 @@ test("changing exclusion settings applies to the next song without a new Scrobbl
   store.skipFolders = "123";
   await s.listened(holiday, 7000);
   assert.equal(s.queue.length, 4);
+});
+
+test("a batch of device plays queues once, saves once, and sends in one call per service", async () => {
+  const { s, calls, timers, sets, store } = setup({ secrets: BOTH });
+  let changes = 0;
+  s.onChange(() => changes++);
+
+  await s.listenedMany([
+    { track: track(1), playedAt: 1700000100 },
+    { track: track(2), playedAt: 1700000400 },
+    { track: track(3), playedAt: 1700000700 },
+  ]);
+
+  assert.equal(s.queue.length, 3);
+  assert.deepEqual(
+    s.queue.map((e) => [e.title, e.playedAt, e.todo]),
+    [
+      ["Song 1", 1700000100, ["lastfm", "listenbrainz"]],
+      ["Song 2", 1700000400, ["lastfm", "listenbrainz"]],
+      ["Song 3", 1700000700, ["lastfm", "listenbrainz"]],
+    ],
+  );
+  assert.equal(sets.filter((k) => k === "queue").length, 1, "queue saved once per batch");
+  assert.equal(changes, 1, "changed() called once");
+  assert.equal(timers.length, 1, "flushSoon called once");
+  assert.equal(timers[0].delay, 0);
+  assert.equal(calls.length, 0, "no now playing sent");
+
+  await s.flush();
+
+  const fm = calls.filter((c) => c.url === LASTFM_API);
+  const lb = calls.filter((c) => c.url === `${LISTENBRAINZ_API}/1/submit-listens`);
+  assert.equal(fm.length, 1);
+  assert.equal(lb.length, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(fm[0].body.method, "track.scrobble");
+  assert.deepEqual(
+    [0, 1, 2].map((i) => [fm[0].body[`track[${i}]`], fm[0].body[`timestamp[${i}]`]]),
+    [
+      ["Song 1", "1700000100"],
+      ["Song 2", "1700000400"],
+      ["Song 3", "1700000700"],
+    ],
+  );
+  const lbBody = JSON.parse(lb[0].body);
+  assert.equal(lbBody.listen_type, "import");
+  assert.deepEqual(
+    lbBody.payload.map((p) => [p.track_metadata.track_name, p.listened_at]),
+    [
+      ["Song 1", 1700000100],
+      ["Song 2", 1700000400],
+      ["Song 3", 1700000700],
+    ],
+  );
+  assert.equal(s.queue.length, 0);
+  assert.equal(store.queue, "[]");
+});
+
+test("device plays skip left-out and unnamable songs, and queue nothing without an account", async () => {
+  const none = setup();
+  await none.s.listenedMany([
+    { track: track(1), playedAt: 1000 },
+    { track: track(2), playedAt: 2000 },
+  ]);
+  assert.equal(none.s.queue.length, 0);
+  assert.equal(none.store.queue, undefined);
+  assert.equal(none.sets.length, 0);
+  assert.equal(none.timers.length, 0);
+
+  const { s, sets, store, timers } = setup({
+    secrets: BOTH,
+    settings: {
+      skipSpoken: "1",
+      skipGenres: JSON.stringify(["Soundtrack"]),
+      skipFolders: JSON.stringify(["C:/Music/Sleep"]),
+    },
+  });
+  await s.listenedMany([
+    { track: track(1, { path: "/books/ch1.m4b" }), playedAt: 1000 },
+    { track: track(2, { genre: "Soundtrack" }), playedAt: 2000 },
+  ]);
+  assert.equal(s.queue.length, 0);
+  assert.equal(store.queue, undefined);
+  assert.equal(sets.length, 0);
+  assert.equal(timers.length, 0);
+
+  await s.listenedMany([
+    { track: track(1, { path: "/books/ch1.m4b" }), playedAt: 1000 },
+    { track: track(2, { genre: "Rock" }), playedAt: 2000 },
+    { track: track(3, { path: "C:\\Music\\Sleep\\rain.flac" }), playedAt: 3000 },
+    { track: track(4, { artist: "", albumArtist: "" }), playedAt: 4000 },
+    { track: track(5, { genre: "Jazz" }), playedAt: 5000 },
+  ]);
+  assert.deepEqual(
+    s.queue.map((e) => [e.title, e.playedAt]),
+    [
+      ["Song 2", 2000],
+      ["Song 5", 5000],
+    ],
+  );
+  assert.equal(sets.filter((k) => k === "queue").length, 1);
+});
+
+test("old device plays ignored by Last.fm are cleared after one send and reach ListenBrainz with their timestamps", async () => {
+  const oldAt = 1700000000 - 30 * 86400;
+  const recentAt = 1700000000;
+  const { s, calls, timers, store } = setup({
+    secrets: BOTH,
+    answer: (c) => {
+      if (c.url === LASTFM_API) {
+        return json(200, {
+          scrobbles: {
+            "@attr": { accepted: 1, ignored: 1 },
+            scrobble: [
+              { ignoredMessage: { code: "3", "#text": "Timestamp was too old" } },
+              { ignoredMessage: { code: "0", "#text": "" } },
+            ],
+          },
+        });
+      }
+      return defaultAnswer(c);
+    },
+  });
+
+  await s.listenedMany([
+    { track: track(1), playedAt: oldAt },
+    { track: track(2), playedAt: recentAt },
+  ]);
+  const timersBefore = timers.length;
+  await s.flush();
+
+  assert.equal(s.queue.length, 0);
+  assert.equal(store.queue, "[]");
+  assert.equal(s.error, null);
+  assert.equal(timers.length, timersBefore, "no retry scheduled");
+
+  const fm = calls.filter((c) => c.url === LASTFM_API);
+  const lb = calls.filter((c) => c.url === `${LISTENBRAINZ_API}/1/submit-listens`);
+  assert.equal(fm.length, 1);
+  assert.equal(lb.length, 1);
+  assert.deepEqual(
+    JSON.parse(lb[0].body).payload.map((p) => p.listened_at),
+    [oldAt, recentAt],
+  );
+
+  // Flushing again sends nothing.
+  await s.flush();
+  assert.equal(calls.length, 2);
 });

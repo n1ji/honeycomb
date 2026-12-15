@@ -63,6 +63,12 @@ pub struct Profile {
     /// Run again after each server sync, so new server music lands here (folders on this computer).
     #[serde(default)]
     pub auto_update: bool,
+    /// Minutes the Rockbox player's clock is ahead of UTC; None uses this computer's time zone.
+    #[serde(default)]
+    pub rockbox_offset_min: Option<i32>,
+    /// This computer's current UTC offset in minutes, filled in by the UI on each run.
+    #[serde(default, skip_serializing)]
+    pub local_offset_min: i32,
 }
 
 /// The saved sync profiles (`sync.profiles`, written by the Sync window).
@@ -152,6 +158,13 @@ struct Manifest {
     rockbox_log_read: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePlay {
+    pub track_id: i64,
+    pub played_at: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -162,6 +175,7 @@ pub struct Report {
     pub bytes_copied: u64,
     /// Plays read back from a Rockbox player.
     pub plays_imported: usize,
+    pub plays: Vec<DevicePlay>,
     pub failed: Vec<String>,
     pub cancelled: bool,
 }
@@ -342,9 +356,15 @@ pub fn rockbox_root(dest: &Path) -> Option<PathBuf> {
 /// Lines are `timestamp:elapsed_ms:length_ms:/path/on/player`. A play counts
 /// under the same rule as listens in the app: half the song or 4 minutes, songs over
 /// 30 seconds (and anything heard to the end).
-fn import_rockbox_plays(conn: &Connection, dest: &Path, root: &Path, m: &mut Manifest) -> Result<usize> {
+fn import_rockbox_plays(
+    conn: &Connection,
+    dest: &Path,
+    root: &Path,
+    m: &mut Manifest,
+    offset_min: i32,
+) -> Result<Vec<DevicePlay>> {
     let log = root.join(".rockbox").join("playback.log");
-    let Ok(mut f) = fs::File::open(&log) else { return Ok(0) };
+    let Ok(mut f) = fs::File::open(&log) else { return Ok(Vec::new()) };
     let len = f.metadata()?.len();
     // A shorter log was cleared on the player: read it from the start.
     let from = if m.rockbox_log_read <= len { m.rockbox_log_read } else { 0 };
@@ -368,7 +388,9 @@ fn import_rockbox_plays(conn: &Connection, dest: &Path, root: &Path, m: &mut Man
         .map(|(rel, e)| (format!("{prefix}/{rel}").to_lowercase(), e.track_id))
         .collect();
 
-    let mut plays: HashMap<i64, (u32, i64)> = HashMap::new();
+    let offset_secs = i64::from(offset_min) * 60;
+    let mut totals: HashMap<i64, (u32, i64)> = HashMap::new();
+    let mut list: Vec<DevicePlay> = Vec::new();
     for line in text.lines() {
         if line.starts_with('#') {
             continue;
@@ -387,23 +409,23 @@ fn import_rockbox_plays(conn: &Connection, dest: &Path, root: &Path, m: &mut Man
             continue;
         }
         if let Some(&id) = by_path.get(&path.to_lowercase()) {
-            let p = plays.entry(id).or_default();
+            let played_at = ts - offset_secs;
+            list.push(DevicePlay { track_id: id, played_at });
+            let p = totals.entry(id).or_insert((0, i64::MIN));
             p.0 += 1;
-            p.1 = p.1.max(ts);
+            p.1 = p.1.max(played_at);
         }
     }
-    let mut imported = 0;
-    for (id, (n, last)) in plays {
+    for (id, (n, last)) in totals {
         conn.execute(
             "UPDATE tracks SET play_count = play_count + ?2,
                  last_played = CASE WHEN ?3 > COALESCE(last_played, 0) THEN ?3 ELSE last_played END
              WHERE id = ?1",
             rusqlite::params![id, n, last],
         )?;
-        imported += n as usize;
     }
     m.rockbox_log_read = from + complete as u64;
-    Ok(imported)
+    Ok(list)
 }
 
 // ---------- the sync ----------
@@ -621,7 +643,9 @@ pub fn run(
     // Plays on a Rockbox player come back first, while the manifest still
     // knows every file it played.
     if let Some(root) = rockbox_root(&dest) {
-        report.plays_imported = import_rockbox_plays(conn, &dest, &root, &mut m)?;
+        let offset = p.rockbox_offset_min.unwrap_or(p.local_offset_min);
+        report.plays = import_rockbox_plays(conn, &dest, &root, &mut m, offset)?;
+        report.plays_imported = report.plays.len();
         save_manifest(&dest, &m)?;
     }
 
@@ -1268,6 +1292,13 @@ mod tests {
         .unwrap();
         let r = sync(&conn, &p);
         assert_eq!(r.plays_imported, 2, "skipped Two (10 s of 200) and the unknown file");
+        assert_eq!(
+            r.plays,
+            vec![
+                DevicePlay { track_id: ids[0], played_at: 1700000000 },
+                DevicePlay { track_id: ids[0], played_at: 1700001000 },
+            ]
+        );
         let one = db::track_by_id(&conn, ids[0]).unwrap().unwrap();
         assert_eq!((one.play_count, one.last_played), (2, Some(1700001000)));
         assert_eq!(db::track_by_id(&conn, ids[1]).unwrap().unwrap().play_count, 0);
@@ -1275,10 +1306,54 @@ mod tests {
         // The same lines aren't counted twice; new ones are.
         let r = sync(&conn, &p);
         assert_eq!(r.plays_imported, 0);
+        assert!(r.plays.is_empty());
         let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
         writeln!(f, "1700003000:120000:200000:/Music/Artist/Album/02 Two.mp3").unwrap();
         let r = sync(&conn, &p);
         assert_eq!(r.plays_imported, 1);
+        assert_eq!(r.plays, vec![DevicePlay { track_id: ids[1], played_at: 1700003000 }]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rockbox_plays_apply_clock_offset() {
+        let old: Profile = serde_json::from_str(r#"{"dest":"/x","wholeLibrary":true,"playlists":[],"removeUnselected":false}"#).unwrap();
+        assert_eq!((old.rockbox_offset_min, old.local_offset_min), (None, 0));
+
+        let (root, conn, ids) = setup("rockbox-offset");
+        let player = root.join("stick");
+        fs::create_dir_all(player.join(".rockbox")).unwrap();
+        let music = player.join("Music");
+        fs::create_dir_all(&music).unwrap();
+        let mut p = Profile {
+            dest: music.to_string_lossy().into(),
+            whole_library: true,
+            rockbox_offset_min: Some(120),
+            local_offset_min: -300,
+            ..Default::default()
+        };
+        sync(&conn, &p);
+
+        let log = player.join(".rockbox/playback.log");
+        fs::write(&log, "1700000000:200000:200000:/Music/Artist/Album/01 One.mp3\n").unwrap();
+        let r = sync(&conn, &p);
+        assert_eq!(r.plays_imported, 1);
+        assert_eq!(r.plays, vec![DevicePlay { track_id: ids[0], played_at: 1699992800 }]);
+        assert_eq!(db::track_by_id(&conn, ids[0]).unwrap().unwrap().last_played, Some(1699992800));
+
+        // Same line isn't returned again on the next sync.
+        let r = sync(&conn, &p);
+        assert_eq!(r.plays_imported, 0);
+        assert!(r.plays.is_empty());
+
+        // With rockbox_offset_min None, local_offset_min (-300) shifts the other way.
+        p.rockbox_offset_min = None;
+        let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        writeln!(f, "1700000000:200000:200000:/Music/Artist/Album/02 Two.mp3").unwrap();
+        let r = sync(&conn, &p);
+        assert_eq!(r.plays_imported, 1);
+        assert_eq!(r.plays, vec![DevicePlay { track_id: ids[1], played_at: 1700018000 }]);
+        assert_eq!(db::track_by_id(&conn, ids[1]).unwrap().unwrap().last_played, Some(1700018000));
         let _ = fs::remove_dir_all(&root);
     }
 

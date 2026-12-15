@@ -540,7 +540,9 @@ fn sync_target(dest: String) -> SyncTarget {
 pub(crate) fn update_sync_folders(app: &AppHandle) {
     let state = app.state::<AppState>();
     let Ok(conn) = db::open(&state.db_path) else { return };
-    for p in sync::profiles(&conn).into_iter().filter(|p| p.auto_update && Path::new(&p.dest).is_dir()) {
+    // Rockbox players wait for a sync from the Sync window, which knows this computer's time zone and hands their plays to plugins.
+    let auto = |p: &sync::Profile| p.auto_update && Path::new(&p.dest).is_dir() && sync::rockbox_root(Path::new(&p.dest)).is_none();
+    for p in sync::profiles(&conn).into_iter().filter(auto) {
         // A sync someone started wins; this one waits for the next server sync.
         let Some(_running) = sync::begin() else { return };
         state.sync_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -553,6 +555,11 @@ pub(crate) fn update_sync_folders(app: &AppHandle) {
             Err(e) => eprintln!("sync: updating {}: {e:#}", p.dest),
         }
     }
+}
+
+#[tauri::command(async)]
+fn sync_is_rockbox(dest: String) -> bool {
+    sync::rockbox_root(Path::new(&dest)).is_some()
 }
 
 #[tauri::command]
@@ -937,6 +944,7 @@ pub fn run() {
             plugin_secret_set,
             match_tracks,
             sync_target,
+            sync_is_rockbox,
             sync_run,
             sync_cancel,
             sync_formats,

@@ -177,7 +177,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
 
   // ---------- events from Honeycomb ----------
 
-  const subscribers = { library: new Set(), nowPlaying: new Set(), listened: new Set(), loved: new Set(), queue: new Set(), analysis: new Set() };
+  const subscribers = { library: new Set(), nowPlaying: new Set(), listened: new Set(), devicePlays: new Set(), loved: new Set(), queue: new Set(), analysis: new Set() };
   const guarded = (fn, ...args) => {
     try {
       const r = fn(...args);
@@ -192,6 +192,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
     library: () => subscribers.library.forEach((fn) => guarded(fn)),
     nowPlaying: ({ track }) => subscribers.nowPlaying.forEach((fn) => guarded(fn, track)),
     listened: ({ track, playedAt }) => subscribers.listened.forEach((fn) => guarded(fn, track, playedAt)),
+    devicePlays: ({ plays }) => subscribers.devicePlays.forEach((fn) => guarded(fn, plays)),
     loved: ({ track, loved }) => subscribers.loved.forEach((fn) => guarded(fn, track, loved)),
     analysis: ({ progress }) => subscribers.analysis.forEach((fn) => guarded(fn, progress)),
     queue: () => subscribers.queue.forEach((fn) => guarded(fn)),
@@ -279,6 +280,7 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
       onQueue: (fn) => void subscribers.queue.add(fn),
       onNowPlaying: (fn) => void subscribers.nowPlaying.add(fn),
       onListened: (fn) => void subscribers.listened.add(fn),
+      onDevicePlays: (fn) => void subscribers.devicePlays.add(fn),
     },
     analysis: {
       start: () => call("analysis.start"),

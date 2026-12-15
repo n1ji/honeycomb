@@ -162,6 +162,12 @@ export interface PluginContext {
      * Unix seconds. Fires once per play.
      */
     onListened(fn: (track: Track, playedAt: number) => void): void;
+    /**
+     * Plays of songs on a portable player, read back during a sync, oldest
+     * first. Each `playedAt` is in Unix seconds (UTC). They arrive once, and
+     * only to plugins that are running during the sync.
+     */
+    onDevicePlays(fn: (plays: { track: Track; playedAt: number }[]) => void): void;
   };
   /** Measuring how songs sound. The app does the work and fills in `Track.bpm`, `grit`, `punch` and `density`. */
   analysis: {

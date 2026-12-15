@@ -250,22 +250,34 @@ export class Scrobbler {
   }
 
   /** A song was heard long enough to count. Queued for every signed-in service. */
-  async listened(track, playedAt) {
-    const n = names(track);
-    if (!n || leftOut(track, this.rules())) return;
+  listened(track, playedAt) {
+    return this.listenedMany([{ track, playedAt }]);
+  }
+
+  /** Plays read in a batch (e.g. synced from a portable player), oldest first. */
+  async listenedMany(plays) {
+    if (!plays?.length) return;
     const todo = [];
     for (const s of SERVICES) if (await this.secret(CREDENTIAL[s])) todo.push(s);
     if (!todo.length) return;
-    this.queue.push({
-      id: this.nextId++,
-      ...n,
-      album: track.album || "",
-      albumArtist: track.albumArtist || "",
-      duration: track.duration || 0,
-      trackNo: track.trackNo ?? null,
-      playedAt,
-      todo,
-    });
+    const rules = this.rules();
+    let added = 0;
+    for (const { track, playedAt } of plays) {
+      const n = track && names(track);
+      if (!n || leftOut(track, rules)) continue;
+      this.queue.push({
+        id: this.nextId++,
+        ...n,
+        album: track.album || "",
+        albumArtist: track.albumArtist || "",
+        duration: track.duration || 0,
+        trackNo: track.trackNo ?? null,
+        playedAt,
+        todo: [...todo],
+      });
+      added++;
+    }
+    if (!added) return;
     if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
     await this.save();
     this.changed();

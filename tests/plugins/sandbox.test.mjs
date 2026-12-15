@@ -77,6 +77,19 @@ test("a plugin hears that the queue changed and can read it", async (t) => {
   assert.deepEqual(heard, queue);
 });
 
+test("a plugin hears device plays read back during a sync", async (t) => {
+  const { ctx, host } = setup(t, {});
+  const plays = [
+    { track: { id: 1, title: "One", artist: "Artist", duration: 200 }, playedAt: 1699992800 },
+    { track: { id: 2, title: "Two", artist: "Artist", duration: 200 }, playedAt: 1699993800 },
+  ];
+  let heard;
+  ctx.player.onDevicePlays((list) => (heard = list));
+  host.postMessage({ event: "devicePlays", plays });
+  await tick();
+  assert.deepEqual(heard, plays);
+});
+
 test("a plugin that fails to start says why", async (t) => {
   const missing = setup(t, {});
   await missing.start();

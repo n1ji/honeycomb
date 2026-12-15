@@ -219,6 +219,15 @@ export interface SyncProfile {
   convert?: SyncConvert | null;
   /** Sync again after each server sync. Missing until the destination has been looked at. */
   autoUpdate?: boolean;
+  /** Minutes the Rockbox player's clock is ahead of UTC; missing or null uses this computer's time zone. */
+  rockboxOffsetMin?: number | null;
+  /** This computer's current UTC offset in minutes; filled in on each run, not saved. */
+  localOffsetMin?: number;
+}
+
+export interface DevicePlay {
+  trackId: number;
+  playedAt: number;
 }
 
 export interface SyncTarget {
@@ -237,6 +246,7 @@ export interface SyncReport {
   playlists: number;
   bytesCopied: number;
   playsImported: number;
+  plays: DevicePlay[];
   failed: string[];
   cancelled: boolean;
 }
@@ -349,6 +359,7 @@ export const api = {
   saveArtwork: (trackId: number, name: string) => invoke<boolean>("save_artwork", { trackId, name }),
   lyrics: (trackId: number) => invoke<Lyrics>("get_lyrics", { trackId }),
   syncTarget: (dest: string) => invoke<SyncTarget>("sync_target", { dest }),
+  syncIsRockbox: (dest: string) => invoke<boolean>("sync_is_rockbox", { dest }),
   syncRun: (profile: SyncProfile) => invoke<SyncReport>("sync_run", { profile }),
   syncCancel: () => invoke<void>("sync_cancel"),
   /** Which conversion formats this system can make. */
