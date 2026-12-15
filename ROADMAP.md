@@ -37,7 +37,7 @@ These come first, ahead of the month order below:
 5. 🚀 **Watch library folders.** *Since 0.3.0.* Use the `notify` crate to start the quick rescan a moment after files change, so new music lands in the Inbox without "Rescan now". If a scan is already running, run another one when it finishes.
 6. 🚀 **Album art grid view.** *Since 0.3.0, as part of Listening mode:* a second interface made for playing music (album cover grid, artists, playlists, songs, album pages, a big Now Playing view), next to the current one, now called Advanced mode. Still open: cached cover thumbnails, so the grid loads small images instead of full-size covers.
 7. 🚀 **Listening mode.** *Since 0.3.0.* A second, simpler interface built around album art, Now Playing and lyrics. Today's interface becomes Advanced mode, a switch moves between them, and Sync works in both.
-8. 🟡 **Endless queue.** *Started 2026-12-03.* A bundled plugin that adds songs from the library when the queue runs low, chosen by genre, year, hearts, ratings and play counts. Sound measuring (the Sound analysis plugin: BPM, grit, punch and density, with columns and smart rules) is on dev too. Next: choosing how hard the songs should be.
+8. 🟡 **Endless queue.** *Started 2026-12-03.* A bundled plugin that adds songs from the library when the queue runs low, chosen by genre, year, hearts, ratings and play counts. Sound measuring (the Sound analysis plugin: BPM, grit, punch and density, with columns and smart rules) is on dev too, along with hardness controls, live nudges and "More like this" (step 3, 2026-12-09). Next is step 4: energy curves, then the phone apps getting it as plain settings.
 
 ## October 2026: done ahead of plan
 
@@ -105,9 +105,9 @@ Sign-in, scrobbling and the offline queue were done in October.
 - Loves on ListenBrainz too, synced both ways like Last.fm loves.
 - Don't scrobble some music: leave out audiobooks, podcasts, or a genre or folder the user picks.
 - Rockbox scrobbling (moved up from Month 4): a UTC offset setting, so plays read from `playback.log` can be scrobbled.
-- Skip-aware smart rules, from the listening history: "skipped more than 3 times", "skipped in the first 30 seconds", "not heard in 6 months".
-- Listening stats: top artists, albums and songs by week, month or year, skip rate and listening time, all worked out on the computer from the listening history. Could become a year-end recap.
-- 🟡 Media keys and the system Now Playing controls (`media.rs`). Live in 0.1.1 and works on macOS; not tested on Windows or Linux, and media keys sometimes going to a browser tab isn't confirmed fixed.
+- 🔧 Skip-aware smart rules, from the listening history: "skipped more than 3 times", "skipped in the first 30 seconds", "not heard in 6 months".
+- 🔧 Listening stats: top artists, albums and songs by week, month or year, skip rate and listening time, all worked out on the computer from the listening history. Could become a year-end recap.
+- 🟡 Media keys and the system Now Playing controls (`media.rs`). Live in 0.1.1 and works on macOS, and now on Windows too (fixed on `dev` 2026-12-14: Windows was given the cover in a path format it refused). Pressing the real keys on a Windows keyboard hasn't been tried yet, Linux is still untested, and media keys sometimes going to a browser tab isn't confirmed fixed.
 
 **Done when:** a week of daily listening shows up correctly on Last.fm, including songs played offline.
 
