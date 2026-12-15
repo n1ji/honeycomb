@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { LASTFM_API, LISTENBRAINZ_API, Scrobbler, sign } from "../../plugins/scrobbling/scrobbler.js";
+import { LASTFM_API, LISTENBRAINZ_API, Scrobbler, leftOut, sign } from "../../plugins/scrobbling/scrobbler.js";
 
 const KEY = { key: "app-key", secret: "app-secret" };
 const md5 = (s) => createHash("md5").update(s, "utf8").digest("hex");
@@ -364,4 +364,144 @@ test("loved songs are read from Last.fm page by page", async () => {
     { title: "Song 2", artists: ["Artist"] },
   ]);
   assert.deepEqual(calls.map((c) => c.body.user), ["me", "me"]);
+});
+
+test("default settings scrobble everything as before", async () => {
+  const { s, calls } = setup({ secrets: BOTH });
+  const book = track(1, { genre: "Audiobook", path: "C:/Music/Audiobooks/book.m4b" });
+  assert.equal(leftOut(book, s.rules()), false);
+  await s.nowPlaying(book);
+  assert.equal(calls.length, 2);
+  await s.listened(book, 1000);
+  assert.equal(s.queue.length, 1);
+  await s.flush();
+  assert.equal(s.queue.length, 0);
+  assert.equal(calls.length, 4);
+});
+
+test("audiobooks and podcasts are left out only with the switch on", () => {
+  for (const genre of ["Audiobook", "Audiobooks", "Audio Book", "Podcast", "Podcasts", "Spoken Word", "Comedy; Podcast", "Fiction / Audio Book"]) {
+    const t = track(1, { genre, path: "/music/ep1.mp3" });
+    assert.equal(leftOut(t, { spoken: false }), false, `${genre} off`);
+    assert.equal(leftOut(t, { spoken: true }), true, `${genre} on`);
+  }
+  const m4b = track(2, { genre: "Rock", path: "C:\\Books\\Dune.M4B" });
+  assert.equal(leftOut(m4b, { spoken: false }), false);
+  assert.equal(leftOut(m4b, { spoken: true }), true);
+
+  assert.equal(leftOut(track(3, { genre: "Rock", path: "/music/song.mp3" }), { spoken: true }), false);
+  assert.equal(leftOut(track(4, { genre: "", path: "/music/not-really.m4b.mp3" }), { spoken: true }), false);
+});
+
+test("picked genres match inside multi-genre tags case-insensitively", () => {
+  const rules = { genres: ["audiobook", "Soundtrack"] };
+  assert.equal(leftOut(track(1, { genre: "Rock; Audiobook" }), rules), true);
+  assert.equal(leftOut(track(2, { genre: "Jazz, SOUNDTRACK / Score" }), rules), true);
+  assert.equal(leftOut(track(3, { genre: "Rock / Pop" }), rules), false);
+  assert.equal(leftOut(track(4, { genre: "Soundtracks" }), rules), false);
+  assert.equal(leftOut(track(5, { genre: "" }), rules), false);
+});
+
+test("folder matching treats slashes the same and respects folder boundaries", () => {
+  const rules = { folders: ["C:/Music/Audio", "/Users/Me/Podcasts/"] };
+  assert.equal(leftOut(track(1, { path: "C:\\Music\\Audio\\x.mp3" }), rules), true);
+  assert.equal(leftOut(track(2, { path: "c:/music/audio/sub/x.mp3" }), rules), true);
+  assert.equal(leftOut(track(3, { path: "C:/Music/Audiobooks/x.mp3" }), rules), false);
+  assert.equal(leftOut(track(4, { path: "/users/me/podcasts/ep1.mp3" }), rules), true);
+  assert.equal(leftOut(track(5, { path: "/Users/Me/Podcasts2/ep1.mp3" }), rules), false);
+  assert.equal(leftOut(track(6), rules), false);
+  // Trailing slash on the saved folder makes no difference.
+  assert.equal(leftOut(track(7, { path: "C:/Music/Audio/x.mp3" }), { folders: ["C:\\Music\\Audio\\"] }), true);
+  assert.equal(leftOut(track(8, { path: "C:/Music/Audiobooks/x.mp3" }), { folders: ["C:\\Music\\Audio\\"] }), false);
+  // Root folders match everything inside them and nothing on another drive.
+  assert.equal(leftOut(track(9, { path: "C:\\song.mp3" }), { folders: ["C:/"] }), true);
+  assert.equal(leftOut(track(10, { path: "D:\\song.mp3" }), { folders: ["C:/"] }), false);
+  assert.equal(leftOut(track(11, { path: "/music/song.mp3" }), { folders: ["/"] }), true);
+});
+
+test("a left-out song sends no now playing and queues no scrobble for either service", async () => {
+  const { s, calls, store } = setup({
+    secrets: BOTH,
+    settings: {
+      skipSpoken: "1",
+      skipGenres: JSON.stringify(["Soundtrack"]),
+      skipFolders: JSON.stringify(["C:/Music/Sleep"]),
+    },
+  });
+  const skipped = [
+    track(1, { path: "/books/chapter1.m4b" }),
+    track(2, { genre: "Score; Soundtrack" }),
+    track(3, { path: "C:\\Music\\Sleep\\rain.flac" }),
+  ];
+  for (const t of skipped) {
+    await s.nowPlaying(t);
+    await s.listened(t, 1000);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(s.queue.length, 0);
+  assert.equal(store.queue, undefined);
+
+  // A song outside those rules still reaches both services.
+  const kept = track(4, { genre: "Rock", path: "C:/Music/Sleepy/song.flac" });
+  await s.nowPlaying(kept);
+  await s.listened(kept, 2000);
+  await s.flush();
+  assert.deepEqual(
+    calls.map((c) => (c.url === LASTFM_API ? c.body.method : JSON.parse(c.body).listen_type)),
+    ["track.updateNowPlaying", "playing_now", "track.scrobble", "single"],
+  );
+});
+
+test("loves for a left-out song still go out", async () => {
+  const { s, calls } = setup({ secrets: BOTH, settings: { skipSpoken: "1" } });
+  s.flushSoon = () => {};
+  const book = track(1, { genre: "Audiobook", path: "/books/dune.m4b" });
+  await s.listened(book, 1000);
+  assert.equal(s.queue.length, 0);
+  await s.love(book, true);
+  await s.flush();
+  await s.love(book, false);
+  await s.flush();
+  assert.deepEqual(
+    calls.map((c) => c.body.method),
+    ["track.love", "track.unlove"],
+  );
+});
+
+test("changing exclusion settings applies to the next song without a new Scrobbler", async () => {
+  const { s, store } = setup({ secrets: BOTH });
+  s.flushSoon = () => {};
+  const holiday = track(1, { genre: "Christmas; Pop", path: "C:/Music/Holiday/song.mp3" });
+
+  await s.listened(holiday, 1000);
+  assert.equal(s.queue.length, 1);
+
+  assert.equal(await s.addSkipGenre("   "), false);
+  assert.equal(await s.addSkipGenre("Christmas"), true);
+  assert.equal(await s.addSkipGenre("christmas"), false, "duplicate ignored");
+  await s.listened(holiday, 2000);
+  assert.equal(s.queue.length, 1);
+
+  await s.removeSkipGenre("Christmas");
+  await s.listened(holiday, 3000);
+  assert.equal(s.queue.length, 2);
+
+  assert.equal(await s.addSkipFolder('  "C:\\Music\\Holiday\\"  '), true);
+  assert.equal(await s.addSkipFolder("C:/music/holiday"), false, "duplicate ignored");
+  assert.deepEqual(JSON.parse(store.skipFolders), ["C:\\Music\\Holiday\\"]);
+  await s.listened(holiday, 4000);
+  assert.equal(s.queue.length, 2);
+
+  await s.removeSkipFolder("C:\\Music\\Holiday\\");
+  store.skipSpoken = "1";
+  await s.listened(track(2, { genre: "Podcast" }), 5000);
+  assert.equal(s.queue.length, 2);
+  store.skipSpoken = "0";
+  await s.listened(track(2, { genre: "Podcast" }), 6000);
+  assert.equal(s.queue.length, 3);
+
+  store.skipGenres = "{nope";
+  store.skipFolders = "123";
+  await s.listened(holiday, 7000);
+  assert.equal(s.queue.length, 4);
 });

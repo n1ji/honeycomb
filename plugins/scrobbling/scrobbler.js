@@ -25,6 +25,7 @@ const NAMES = { lastfm: "Last.fm", listenbrainz: "ListenBrainz" };
 /** Where each service's login is kept (plugin secrets). */
 const CREDENTIAL = { lastfm: "lastfmSession", listenbrainz: "listenbrainzToken" };
 const USER = { lastfm: "lastfmUser", listenbrainz: "listenbrainzUser" };
+const SPOKEN_GENRES = new Set(["audiobook", "audiobooks", "audio book", "podcast", "podcasts", "spoken word"]);
 
 /** Try again later: offline, rate-limited, or the service is down. */
 class Retry extends Error {}
@@ -52,6 +53,56 @@ export function sign(params, secret) {
 function names(t) {
   const artist = t.artist || t.albumArtist;
   return artist && t.title ? { artist, title: t.title } : null;
+}
+
+const genresOf = (text) =>
+  (text ?? "")
+    .split(/[;,/]/)
+    .map((g) => g.trim().toLowerCase())
+    .filter(Boolean);
+
+function folderPrefix(folder) {
+  const s = String(folder ?? "").trim().replace(/\\/g, "/");
+  if (!s) return "";
+  const trimmed = s.replace(/\/+$/, "");
+  return `${(trimmed || "/").toLowerCase()}${trimmed ? "/" : ""}`;
+}
+
+function stringList(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string" && x.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether a track should be left out of scrobbling under `rules`.
+ * @param {{ genre?: string | null, path?: string | null } | null | undefined} track
+ * @param {{ spoken?: boolean, genres?: string[], folders?: string[] } | null | undefined} rules
+ */
+export function leftOut(track, rules) {
+  if (!track || !rules) return false;
+  const path = typeof track.path === "string" ? track.path : "";
+  const genres = genresOf(track.genre);
+  if (rules.spoken) {
+    if (/\.m4b$/i.test(path)) return true;
+    if (genres.some((g) => SPOKEN_GENRES.has(g))) return true;
+  }
+  if (rules.genres?.length && genres.length) {
+    const blocked = new Set(rules.genres.map((g) => String(g).trim().toLowerCase()).filter(Boolean));
+    if (genres.some((g) => blocked.has(g))) return true;
+  }
+  if (rules.folders?.length && path) {
+    const norm = path.replace(/\\/g, "/").toLowerCase();
+    for (const folder of rules.folders) {
+      const prefix = folderPrefix(folder);
+      if (prefix && norm.startsWith(prefix)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -145,6 +196,53 @@ export class Scrobbler {
     };
   }
 
+  rules() {
+    return {
+      spoken: this.d.settings.get("skipSpoken") === "1",
+      genres: stringList(this.d.settings.get("skipGenres")),
+      folders: stringList(this.d.settings.get("skipFolders")),
+    };
+  }
+
+  async setSkipSpoken(on) {
+    await this.d.settings.set("skipSpoken", on ? "1" : "0");
+    this.changed();
+  }
+
+  async addSkipGenre(raw) {
+    const genre = String(raw ?? "").trim();
+    if (!genre) return false;
+    const list = this.rules().genres;
+    if (list.some((g) => g.trim().toLowerCase() === genre.toLowerCase())) return false;
+    await this.d.settings.set("skipGenres", JSON.stringify([...list, genre]));
+    this.changed();
+    return true;
+  }
+
+  async removeSkipGenre(genre) {
+    await this.d.settings.set("skipGenres", JSON.stringify(this.rules().genres.filter((g) => g !== genre)));
+    this.changed();
+  }
+
+  async addSkipFolder(raw) {
+    let folder = String(raw ?? "").trim();
+    while (folder.length >= 2 && ((folder.startsWith('"') && folder.endsWith('"')) || (folder.startsWith("'") && folder.endsWith("'")))) {
+      folder = folder.slice(1, -1).trim();
+    }
+    const key = folderPrefix(folder);
+    if (!key) return false;
+    const list = this.rules().folders;
+    if (list.some((f) => folderPrefix(f) === key)) return false;
+    await this.d.settings.set("skipFolders", JSON.stringify([...list, folder]));
+    this.changed();
+    return true;
+  }
+
+  async removeSkipFolder(folder) {
+    await this.d.settings.set("skipFolders", JSON.stringify(this.rules().folders.filter((f) => f !== folder)));
+    this.changed();
+  }
+
   // ---------- the queue ----------
 
   async save() {
@@ -154,7 +252,7 @@ export class Scrobbler {
   /** A song was heard long enough to count. Queued for every signed-in service. */
   async listened(track, playedAt) {
     const n = names(track);
-    if (!n) return;
+    if (!n || leftOut(track, this.rules())) return;
     const todo = [];
     for (const s of SERVICES) if (await this.secret(CREDENTIAL[s])) todo.push(s);
     if (!todo.length) return;
@@ -386,7 +484,7 @@ export class Scrobbler {
   /** A song started playing: tell the services, best effort. */
   async nowPlaying(track) {
     const n = names(track);
-    if (!n) return;
+    if (!n || leftOut(track, this.rules())) return;
     const sk = await this.secret(CREDENTIAL.lastfm);
     if (sk) {
       const p = { artist: n.artist, track: n.title };

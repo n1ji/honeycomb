@@ -53,7 +53,7 @@ export function deactivate() {
 function settings(ctx, s, el) {
   const { h, button, toast } = ctx.ui;
   let signingIn = false;
-  const run = (fn) => () => fn().catch((e) => toast(String(e?.message ?? e), true));
+  const run = (fn) => (...a) => fn(...a).catch((e) => toast(String(e?.message ?? e), true));
 
   /** The service name column, so both rows line up. */
   const label = (text, cls) => h("span", { class: cls, style: "min-width: 110px" }, text);
@@ -61,6 +61,7 @@ function settings(ctx, s, el) {
   const render = async () => {
     const st = await s.status();
     if (!el.isConnected && el.dataset.drawn) return;
+    const rules = s.rules();
 
     const lastfm = h("div", { class: "row" });
     if (st.lastfmUser !== null) {
@@ -99,16 +100,46 @@ function settings(ctx, s, el) {
       lb.append(label("ListenBrainz"), token, button("Connect", connect, true));
     }
 
+    const spokenBox = h("input", {
+      type: "checkbox",
+      checked: rules.spoken,
+      onchange: run((e) => s.setSkipSpoken(e.target.checked)),
+    });
+    const genreItems = rules.genres.map((g) => {
+      const rm = button("×", run(() => s.removeSkipGenre(g)));
+      rm.title = `Remove ${g}`;
+      rm.setAttribute("style", "padding: 2px 7px");
+      return h("span", { class: "row", style: "gap: 4px" }, g, rm);
+    });
+    const folderItems = rules.folders.map((f) =>
+      h(
+        "div",
+        { class: "row", style: "padding-left: 118px" },
+        h("span", { style: "flex: 1; min-width: 0; word-break: break-all", title: f }, f),
+        button("Remove", run(() => s.removeSkipFolder(f))),
+      ),
+    );
+    const dontScrobble = h(
+      "div",
+      { style: "display: flex; flex-direction: column; gap: 6px; margin-top: 4px" },
+      h("strong", {}, "Don't scrobble"),
+      h("label", { class: "check" }, spokenBox, "Audiobooks and podcasts"),
+      h("div", { class: "row" }, label("Genres"), ...genreItems, button("Add genre…", run(addGenre))),
+      h("div", { class: "row" }, label("Folders"), button("Add folder…", run(addFolder))),
+      ...folderItems,
+    );
+
     const notes = [];
     if (st.pending > 0) notes.push(h("p", { class: "muted" }, `${st.pending} scrobble${st.pending === 1 ? "" : "s"} waiting to be sent.`));
     if (st.error) notes.push(h("p", { class: "error" }, st.error));
     el.replaceChildren(
       h("div", { style: "display: flex; flex-direction: column; gap: 8px" }, lastfm, lb),
       ...notes,
+      dontScrobble,
       h(
         "p",
         { class: "muted" },
-        "Songs longer than 30 seconds are scrobbled once you've heard half of them or 4 minutes. Scrobbles made offline are kept and sent later. Loving a song in Honeycomb loves it on Last.fm too. For ListenBrainz, copy your user token from listenbrainz.org/settings.",
+        "Songs longer than 30 seconds are scrobbled once you've heard half of them or 4 minutes. Scrobbles made offline are kept and sent later. Loving a song in Honeycomb loves it on Last.fm too, even for songs you don't scrobble. For ListenBrainz, copy your user token from listenbrainz.org/settings.",
       ),
     );
     el.dataset.drawn = "1";
@@ -152,6 +183,16 @@ function settings(ctx, s, el) {
     if (!secret?.trim()) return;
     await s.setOwnKey(key, secret);
     toast("Last.fm key saved. Sign in to start scrobbling.");
+  };
+
+  const addGenre = async () => {
+    const genre = await ctx.ui.prompt("Don't scrobble genre", "Genre name (for example, Christmas or Soundtrack)");
+    if (genre !== null) await s.addSkipGenre(genre);
+  };
+
+  const addFolder = async () => {
+    const folder = await ctx.ui.prompt("Don't scrobble folder", "Paste the folder's path");
+    if (folder !== null) await s.addSkipFolder(folder);
   };
 
   const stop = s.onChange(() => {
