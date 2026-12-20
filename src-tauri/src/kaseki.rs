@@ -501,10 +501,13 @@ impl Band {
     fn process(&mut self, ch: usize, x: f64) -> f64 {
         let st = &mut self.state[ch];
         let y = self.cur.b0 * x + st.z1;
+        st.z1 = self.cur.b1 * x - self.cur.a1 * y + st.z2;
+        st.z2 = self.cur.b2 * x - self.cur.a2 * y;
         // Silence decays into denormals, which are very slow on some CPUs.
-        let flush = |v: f64| if v.abs() < 1e-30 { 0.0 } else { v };
-        st.z1 = flush(self.cur.b1 * x - self.cur.a1 * y + st.z2);
-        st.z2 = flush(self.cur.b2 * x - self.cur.a2 * y);
+        // Both at once, or the one left over starts the filter ringing again.
+        if st.z1.abs() < 1e-30 && st.z2.abs() < 1e-30 {
+            *st = BiquadState::default();
+        }
         y
     }
 
@@ -2442,15 +2445,18 @@ pub(crate) mod tests {
 
     #[test]
     fn eq_settles_to_zero_in_silence() {
-        let mut eq = Equalizer::new(44100, EqSettings { enabled: true, preamp: 0.0, bands: [6.0; EQ_BANDS] });
-        for i in 0..44100 {
-            let s = (i as f32 * 0.05).sin() * 0.5;
-            eq.process_frame(&mut [s, -s]);
+        for (rate, gain, step) in [(44100, 6.0, 0.05f32), (44100, -12.0, 0.31), (48000, 12.0, 0.007), (96000, 3.5, 0.11), (192000, 12.0, 0.0013)] {
+            let mut eq = Equalizer::new(rate, EqSettings { enabled: true, preamp: 0.0, bands: [gain; EQ_BANDS] });
+            for i in 0..rate / 4 {
+                let s = (i as f32 * step).sin() * 0.5;
+                eq.process_frame(&mut [s, -s * 0.7]);
+            }
+            for _ in 0..rate * 8 {
+                eq.process_frame(&mut [0.0, 0.0]);
+            }
+            let quiet = eq.bands.iter().flat_map(|b| &b.state[..2]).all(|st| st.z1 == 0.0 && st.z2 == 0.0);
+            assert!(quiet, "still ringing at {rate} Hz, {gain} dB");
         }
-        for _ in 0..44100 * 20 {
-            eq.process_frame(&mut [0.0, 0.0]);
-        }
-        assert!(eq.bands.iter().flat_map(|b| &b.state[..2]).all(|st| st.z1 == 0.0 && st.z2 == 0.0));
     }
 
     #[test]
