@@ -1,70 +1,92 @@
-# Honeycomb
+<p align="center">
+  <img src="app-icon.svg" alt="" width="96">
+</p>
 
-A fast, library-focused desktop music player for macOS and Windows, built with [Tauri](https://tauri.app) (Rust + TypeScript) and its own audio engine, Kaseki.
+<h1 align="center">Honeycomb</h1>
 
-**Website:** [honeycomb.n1ji.dev](https://honeycomb.n1ji.dev)
+<p align="center">
+  A free music player for people with a lot of music.<br>
+  Quick with 100,000 songs, truly gapless, and it brings your ratings, play counts and playlists along.
+</p>
 
-> **Status:** early alpha. Expect rough edges, and keep a backup of anything you care about. I have finals right now so i won't update this project that much for now, bug reports and feature requests will be looked at though!
+<p align="center">
+  <a href="https://github.com/n1ji/honeycomb/releases"><b>Download for Mac, Windows and Linux</b></a> ·
+  <a href="https://honeycomb.n1ji.dev">Website</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="CHANGELOG.md">What's new</a>
+</p>
+
+![Honeycomb's Advanced mode: a column browser above the song list, with the cover, synced lyrics and Next Up on the right](docs/images/window.jpg)
+
+> **Early alpha.** It works, but expect rough edges and keep a backup of anything you care about. Something broken or missing? [Tell me](https://github.com/n1ji/honeycomb/issues), it really helps.
+
+## Why Honeycomb
+
+- **Made for big libraries.** Searching 100,000 songs takes about 65 ms per keystroke ([how that was measured](docs/perf-baseline.md)).
+- **Switching doesn't cost you anything.** Import ratings, play counts, loved songs and playlists from an iTunes-format library XML or M3U files.
+- **Careful with sound.** Its own audio engine, [Kaseki](#kaseki-the-audio-engine), plays gapless and uses the file's own sample rate when your device allows it.
+- **Your files stay yours.** Honeycomb never moves or deletes your music, and only writes to a file when you save in the tag editor.
+
+## Features
+
+**Play**
+- Gapless MP3, FLAC, AAC, ALAC, Ogg Vorbis, WAV and AIFF, with ReplayGain by track or album.
+- Synced lyrics from the file, a `.lrc` next to it, or [LRCLIB](https://lrclib.net) (the online lookup can be turned off).
+- A quality badge that shows the whole path from the file to your speakers.
+- **Listening mode** for enjoying music with big covers, and **Advanced mode** for looking after a library. Ctrl/⌘ + L switches without stopping the song.
+
+**Organize**
+- A Genre → Artist → Album browser, smart playlists, half-star ratings and hearts.
+- Edit tags and covers for one song or many at once.
+- Watched folders, an Inbox for new music, and Library health, which finds split albums, duplicates and missing tags.
+
+**Connect**
+- Play from Navidrome and other OpenSubsonic servers, and keep albums offline.
+- Scrobble to Last.fm and ListenBrainz, also for songs you played offline.
+- Sync to music players and flash drives, converting on the way if you like. Rockbox play counts come back.
+- [Plugins](docs/plugins.md), each in its own sandbox.
+
+**Make it yours**
+- Dark, Light and Midnight themes, your own colors, and panels, columns and buttons you can move or hide.
+
+Coming next: an endless queue, listening stats and more. See the [roadmap](ROADMAP.md).
 
 ## Download
 
-Alpha builds are on the [Releases page](https://github.com/n1ji/honeycomb/releases):
+Get it from the [Releases page](https://github.com/n1ji/honeycomb/releases). After that, Honeycomb can update itself.
 
-- **macOS:** `Honeycomb_<version>_universal.dmg` (Apple Silicon and Intel)
-- **Windows:** `Honeycomb_<version>_x64-setup.exe`, or `Honeycomb_<version>_x64_en-US.msi`
-- **Linux (x86_64):** `Honeycomb_<version>_amd64.AppImage`, `Honeycomb_<version>_amd64.deb` (Debian, Ubuntu), or `Honeycomb-<version>-1.x86_64.rpm` (Fedora, openSUSE). The AppImage needs `chmod +x` and libfuse2 (`libfuse2t64` on newer Debian and Ubuntu); the .deb and .rpm pull in WebKitGTK themselves. Linux is new in 0.2.0, so tell me how it runs on your distro.
+| System | File |
+| --- | --- |
+| macOS (Apple Silicon and Intel) | `Honeycomb_<version>_universal.dmg` |
+| Windows | `Honeycomb_<version>_x64-setup.exe` |
+| Linux (x86_64) | `.AppImage`, `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, openSUSE) |
 
-Honeycomb is only ever published here and on [honeycomb.n1ji.dev](https://honeycomb.n1ji.dev). If you find it offered anywhere else, it isn't from me, so don't install it. Each release also lists SHA-256 checksums (`SHA256SUMS.txt`) to check your download against.
+Honeycomb is only published here and on [honeycomb.n1ji.dev](https://honeycomb.n1ji.dev). If you find it anywhere else, it isn't from me, so don't install it. Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
+
+<details>
+<summary><b>Your system warns you the first time? Here is what to do</b></summary>
 
 The Mac and Windows builds aren't code-signed yet, so your system will warn you the first time:
 
 - **macOS:** open Honeycomb once and dismiss the warning. Then go to **System Settings → Privacy & Security**, scroll down to the message about Honeycomb, click **Open Anyway** and confirm. You only need to do this once. (Right-click → Open no longer skips the warning on macOS 15 and later.) If you'd rather use Terminal, `xattr -cr /Applications/Honeycomb.app` does the same.
 - **Windows:** if SmartScreen says it protected your PC, click **More info**, then **Run anyway**.
+- **Linux:** the AppImage needs `chmod +x` and libfuse2 (`libfuse2t64` on newer Debian and Ubuntu). The .deb and .rpm bring in WebKitGTK themselves.
 
-## Features
+</details>
 
-**Two interfaces, one library**
-- **Listening** mode is for playing music: a grid of album covers, artists, playlists and songs with search, a page per album, and a big Now Playing view with lyrics and Next Up.
-- **Advanced** mode is for looking after a library: the column browser, the track table, tag editing, the Inbox and smart playlist rules.
-- A switch moves between them (Ctrl/⌘ + L) without interrupting playback, and Honeycomb remembers which one you use.
+## Help shape it
 
-**Library and browsing**
-- Add music folders and Honeycomb scans them in the background. Unchanged files are skipped on rescans, and files you delete leave the library.
-- A Genre → Artist → Album column browser above a virtualized track list that stays fast with 100,000 tracks.
-- An **Inbox** that collects music newly added to folders you already scan.
-- A sidebar list you can switch between Playlists, Artists, Albums and Genres.
+Ideas, bug reports and pull requests are all welcome, small ones included.
 
-**Playback**
-- Gapless playback of MP3, FLAC, AAC and ALAC (M4A), Ogg Vorbis, WAV and AIFF, through Kaseki (see below).
-- A play queue called **Next Up**, with shuffle, repeat all and repeat one.
-- Media keys and the system's Now Playing controls.
+- **Got an idea or found a bug?** [Open an issue](https://github.com/n1ji/honeycomb/issues/new).
+- **Want to code?** Start with [CONTRIBUTING.md](CONTRIBUTING.md). Changes to Kaseki and the shared library code need a one-time [contributor agreement](CLA.md); the rest doesn't.
+- **Use Linux?** Tell me how it runs on your distro.
 
-**Lyrics**
-- Synced lyrics in the Now Playing panel: the current line is highlighted, and clicking a line jumps there.
-- Lyrics come from the file's tags first, then a `.lrc` file next to it, then [LRCLIB](https://lrclib.net) online. Online lookup sends the song's title, artist, album and length, and can be turned off in Settings.
+## How it's made
 
-**Tags and artwork**
-- Edit one track or many at once: title, artist, album artist, album, genre, composer, year, track and disc numbers, comment. Only the fields you change are written.
-- Embed or remove cover art. Click the artwork in Now Playing to see it full size and save it.
+I build Honeycomb with help from AI tools (Claude and Google's Antigravity), and they write a good part of the code. What it should be is up to me: I decide what goes in, how it should look and feel and where it's headed, and I check every commit. So it's not a "Claude, make me an app that blows up, make no mistakes" kind of project. It's the music player I want to use myself, and if something in it is broken, that's on me, so please [tell me](https://github.com/n1ji/honeycomb/issues).
 
-**Playlists, ratings and stats**
-- Manual playlists (drag tracks onto them), smart playlists built from rules, and M3U/M3U8 import and export.
-- Half-star ratings, set straight from the track list. Smart playlist rules use the same scale, so 3.5 means three and a half stars.
-- Play counts and last-played times.
-
-**Coming from another player**
-- Import ratings, play counts, play dates and playlists from an iTunes-format library XML, which many desktop players can export, and from M3U playlists. Tracks are matched to your library by file path, then by artist, title, album and length.
-- Loved tracks come across too. They're stored and usable in smart playlists, but not shown in the app yet.
-
-**Look and layout**
-- Dark, Light and Midnight themes, or match the system. Pick an accent color, background and secondary colors, and normal or compact rows.
-- Put the sidebar on the left or right, the Now Playing panel on the left, right or hidden, and the player bar at the top or bottom. Show or hide the column browser, and reorder or hide player bar buttons.
-- Track list columns can be dragged to reorder and shown or hidden, including Album Artist, Composer, Disc, Format, Bitrate, Sample Rate, Added, Last Played and Comment.
-
-**Updates**
-- A bulb in the sidebar lights up when a newer release is out. Click it, then Install, and Honeycomb downloads the new version, checks its signature and restarts on it.
-
-Your library database lives in the app data folder. Honeycomb never moves or deletes your music files, and it only writes to them when you save in the tag editor.
+Yeah, I know a lot of people don't like AI-made projects, but I'm using it carefully and with tests behind it, and I'm doing everything I can with my limited time to test each new build before I release it. The `dev` branch might contain SOME bugs, but `main` is really carefully inspected, and I only push to it when the new features are confirmed to have as few bugs as possible. I can't find everything on my own though, so if you run into a bug, please [report it](https://github.com/n1ji/honeycomb/issues/new), even a small one, so we can catch as many of them as we possibly can.
 
 ## Kaseki, the audio engine
 
@@ -77,7 +99,10 @@ Kaseki is written in Rust for Honeycomb ([how it works](https://honeycomb.n1ji.d
 - **Surround folds down** to stereo with proper channel weights.
 - **A perceptual volume curve** with 10 ms ramps, so volume changes and pauses don't click.
 
-## Performance
+## For the curious
+
+<details>
+<summary><b>Performance numbers</b></summary>
 
 Measured on a generated 100,000-track library on an M1 Pro (Low Power Mode on), release build:
 
@@ -89,7 +114,10 @@ Measured on a generated 100,000-track library on an M1 Pro (Low Power Mode on), 
 
 These are one machine's numbers, not a guarantee. Method, the full results and how to reproduce them: [docs/perf-baseline.md](docs/perf-baseline.md).
 
-## Keyboard shortcuts
+</details>
+
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
 
 | Key | Action |
 | --- | --- |
@@ -103,7 +131,10 @@ These are one machine's numbers, not a guarantee. Method, the full results and h
 | Delete | Remove from playlist / queue |
 | Ctrl/⌘ + A | Select all |
 
-## Building from source
+</details>
+
+<details>
+<summary><b>Building from source</b></summary>
 
 Prerequisites: [Node.js](https://nodejs.org) 20+, [Rust](https://rustup.rs), and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS (Xcode Command Line Tools on macOS, the MSVC build tools on Windows).
 
@@ -115,11 +146,17 @@ npm run tauri build    # build an installer (.dmg / .msi / .exe) into src-tauri/
 
 Tests: `cd src-tauri && cargo test` (smart playlists, the importer and the Kaseki engine; some engine tests use ffmpeg).
 
-## Release builds
+</details>
+
+<details>
+<summary><b>Release builds</b></summary>
 
 Pushing a tag made by `scripts/release.sh` (like `v0.2.0`) builds a universal macOS `.dmg`, the Windows installers and the Linux packages (AppImage, .deb, .rpm), and attaches them to a draft pre-release. The **Build** workflow can also be run by hand from the Actions tab, picking the platforms. Run on a tag, it adds them to that tag's release.
 
-## Project layout
+</details>
+
+<details>
+<summary><b>Project layout</b></summary>
 
 ```
 src/                 TypeScript UI (no framework)
@@ -141,13 +178,7 @@ src-tauri/src/
   db.rs              SQLite library database
 ```
 
-## How it's made
-
-I build Honeycomb with help from AI tools (Claude and Google's Antigravity), and they write a good part of the code. What it should be is up to me: I decide what goes in, how it should look and feel and where it's headed, and I check every commit. So it's not a "Claude, make me an app that blows up, make no mistakes" kind of project. It's the music player I want to use myself, and if something in it is broken, that's on me, so please [tell me](https://github.com/n1ji/honeycomb/issues).
-
-## Contributing
-
-Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Changes to Kaseki and the shared library code need a one-time [contributor agreement](CLA.md); the rest of Honeycomb doesn't.
+</details>
 
 ## License
 
