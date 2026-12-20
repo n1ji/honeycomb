@@ -119,8 +119,30 @@ export interface Signal {
   replayGain: number | null;
   /** ReplayGain is on, but this song has no gain tags. */
   replayGainMissing: boolean;
+  /** Active equalizer preset (or "Custom") when on, else null. */
+  equalizer: string | null;
   /** Null while the output is closed. */
   output: { device: string | null; rate: number; channels: number; format: string } | null;
+}
+
+export interface EqSettings {
+  enabled: boolean;
+  preamp: number;
+  bands: number[];
+}
+
+export interface EqPreset {
+  id: string;
+  name: string;
+  preamp: number;
+  bands: number[];
+}
+
+export interface EqInfo {
+  freqs: number[];
+  minDb: number;
+  maxDb: number;
+  presets: EqPreset[];
 }
 
 export interface Tick {
@@ -385,6 +407,8 @@ export const api = {
   removeFromQueue: (indices: number[]) => invoke<void>("player_remove", { indices }),
   /** Move queue items so they sit together before index `to`. */
   moveInQueue: (indices: number[], to: number) => invoke<void>("player_move", { indices, to }),
+  eqInfo: () => invoke<EqInfo>("eq_info"),
+  setEq: (eq: EqSettings) => invoke<void>("player_eq", { eq }),
 };
 
 const artVersions = new Map<number, number>();

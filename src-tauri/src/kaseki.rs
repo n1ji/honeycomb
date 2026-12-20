@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,6 +45,75 @@ const RAMP_SECS: f32 = 0.010;
 /// Input frames per resampler call.
 const RESAMPLE_CHUNK: usize = 1024;
 
+pub const EQ_BANDS: usize = 10;
+pub const EQ_FREQS: [f32; EQ_BANDS] = [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+pub const EQ_MIN_DB: f32 = -12.0;
+pub const EQ_MAX_DB: f32 = 12.0;
+/// One-octave peaking bandwidth.
+const EQ_Q: f64 = std::f64::consts::SQRT_2;
+/// Release time constant for the clipping-prevention peak limiter.
+const LIMITER_RELEASE_SECS: f64 = 0.150;
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub preamp: f32,
+    #[serde(default)]
+    pub bands: [f32; EQ_BANDS],
+}
+
+impl Default for EqSettings {
+    fn default() -> Self {
+        EqSettings { enabled: false, preamp: 0.0, bands: [0.0; EQ_BANDS] }
+    }
+}
+
+impl EqSettings {
+    pub fn sanitized(mut self) -> Self {
+        let clamp = |v: f32| if v.is_finite() { v.clamp(EQ_MIN_DB, EQ_MAX_DB) } else { 0.0 };
+        self.preamp = clamp(self.preamp);
+        for g in &mut self.bands {
+            *g = clamp(*g);
+        }
+        self
+    }
+
+    pub fn preset_name(&self) -> Option<&'static str> {
+        EQ_PRESETS.iter().find(|p| p.matches(self)).map(|p| p.name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub preamp: f32,
+    pub bands: [f32; EQ_BANDS],
+}
+
+impl EqPreset {
+    pub fn matches(&self, eq: &EqSettings) -> bool {
+        (self.preamp - eq.preamp).abs() < 0.05
+            && self.bands.iter().zip(eq.bands).all(|(&a, b)| (a - b).abs() < 0.05)
+    }
+}
+
+pub const EQ_PRESETS: &[EqPreset] = &[
+    EqPreset { id: "flat", name: "Flat", preamp: 0.0, bands: [0.0; EQ_BANDS] },
+    EqPreset { id: "bass", name: "Bass Boost", preamp: -4.0, bands: [5.0, 4.5, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    EqPreset { id: "treble", name: "Treble Boost", preamp: -3.0, bands: [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.5, 3.0, 4.5, 4.0] },
+    EqPreset { id: "vocal", name: "Vocal", preamp: -2.0, bands: [-2.0, -1.5, -0.5, 0.5, 2.0, 3.5, 3.0, 1.5, 0.0, -0.5] },
+    EqPreset { id: "rock", name: "Rock", preamp: -3.0, bands: [3.5, 2.5, 1.0, -1.0, -1.5, 0.0, 2.0, 3.5, 3.0, 2.0] },
+    EqPreset { id: "acoustic", name: "Acoustic", preamp: -2.0, bands: [1.5, 2.0, 1.5, 0.5, 1.0, 1.5, 2.0, 2.5, 2.0, 1.0] },
+    EqPreset { id: "electronic", name: "Electronic", preamp: -4.0, bands: [4.5, 3.5, 1.0, -1.0, -1.5, 0.0, 1.5, 3.0, 4.0, 3.5] },
+    EqPreset { id: "classical", name: "Classical", preamp: -2.0, bands: [2.5, 1.5, 0.5, 0.0, -0.5, -0.5, 0.0, 1.5, 2.5, 3.0] },
+    EqPreset { id: "lateNight", name: "Late Night", preamp: 0.0, bands: [-3.0, -1.5, 0.5, 1.5, 1.5, 1.0, 0.5, -0.5, -1.5, -2.5] },
+];
+
 /// Map the volume slider (0-1) to a gain. Loudness is roughly logarithmic, so
 /// a cubic curve feels even across the slider where a linear one bunches all
 /// the change at the bottom.
@@ -63,16 +132,26 @@ pub struct Shared {
     gain: AtomicU32,
     /// Raised by the stream's error callback (device gone).
     failed: AtomicBool,
+    /// Even when stable, odd while writing; lets the callback read a consistent snapshot without locking.
+    eq_seq: AtomicU64,
+    eq_enabled: AtomicBool,
+    eq_preamp: AtomicU32,
+    eq_bands: [AtomicU32; EQ_BANDS],
 }
 
 impl Shared {
-    fn new(gain: f32, paused: bool) -> Self {
+    fn new(gain: f32, paused: bool, eq: EqSettings) -> Self {
+        let eq = eq.sanitized();
         Shared {
             consumed: AtomicU64::new(0),
             discard_until: AtomicU64::new(0),
             paused: AtomicBool::new(paused),
             gain: AtomicU32::new(gain.to_bits()),
             failed: AtomicBool::new(false),
+            eq_seq: AtomicU64::new(0),
+            eq_enabled: AtomicBool::new(eq.enabled),
+            eq_preamp: AtomicU32::new(eq.preamp.to_bits()),
+            eq_bands: std::array::from_fn(|i| AtomicU32::new(eq.bands[i].to_bits())),
         }
     }
 
@@ -86,6 +165,32 @@ impl Shared {
 
     pub fn set_volume(&self, volume: f32) {
         self.gain.store(perceptual_gain(volume).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_eq(&self, eq: EqSettings) {
+        let eq = eq.sanitized();
+        let seq = self.eq_seq.load(Ordering::Relaxed);
+        self.eq_seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.eq_enabled.store(eq.enabled, Ordering::Relaxed);
+        self.eq_preamp.store(eq.preamp.to_bits(), Ordering::Relaxed);
+        for (slot, gain) in self.eq_bands.iter().zip(eq.bands) {
+            slot.store(gain.to_bits(), Ordering::Relaxed);
+        }
+        self.eq_seq.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    fn try_load_eq(&self, last_seq: u64) -> Option<(u64, EqSettings)> {
+        let v1 = self.eq_seq.load(Ordering::Acquire);
+        if v1 == last_seq || (v1 & 1) != 0 {
+            return None;
+        }
+        let enabled = self.eq_enabled.load(Ordering::Relaxed);
+        let preamp = f32::from_bits(self.eq_preamp.load(Ordering::Relaxed));
+        let bands = std::array::from_fn(|i| f32::from_bits(self.eq_bands[i].load(Ordering::Relaxed)));
+        fence(Ordering::Acquire);
+        let v2 = self.eq_seq.load(Ordering::Relaxed);
+        (v1 == v2).then_some((v1, EqSettings { enabled, preamp, bands }))
     }
 
     pub fn failed(&self) -> bool {
@@ -161,7 +266,7 @@ pub fn device_exists(name: &str) -> bool {
 impl Output {
     /// Open the system's default output, at `want_rate` if the device can run
     /// at it (so nothing has to be resampled), otherwise at its default rate.
-    pub fn open(want_rate: u32, volume: f32, paused: bool) -> Result<(Output, Producer<f32>), String> {
+    pub fn open(want_rate: u32, volume: f32, paused: bool, eq: EqSettings) -> Result<(Output, Producer<f32>), String> {
         let device = cpal::default_host().default_output_device().ok_or("No audio output device")?;
         let name = device.name().ok();
         let def = device.default_output_config().map_err(|e| format!("No audio output device: {e}"))?;
@@ -179,7 +284,7 @@ impl Output {
         let rate = pick_rate(&rates, want_rate, default_rate);
 
         let build = |rate: u32| {
-            let shared = Arc::new(Shared::new(perceptual_gain(volume), paused));
+            let shared = Arc::new(Shared::new(perceptual_gain(volume), paused, eq));
             let (prod, cons) = RingBuffer::new(rate as usize * channels as usize * BUFFER_SECS);
             let config = cpal::StreamConfig {
                 channels,
@@ -279,6 +384,323 @@ fn callback<T: SizedSample + FromSample<f32>>(
 /// Most channels whose last values are kept for the underrun fade.
 const TAIL_CH: usize = 8;
 
+#[derive(Clone, Copy)]
+struct Coeffs {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+impl Coeffs {
+    const IDENTITY: Coeffs = Coeffs { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
+    const ZERO: Coeffs = Coeffs { b0: 0.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
+
+    fn peaking(rate: f64, freq: f64, q: f64, gain_db: f64) -> Coeffs {
+        if gain_db.abs() < 1e-4 || rate <= 0.0 || freq <= 0.0 || freq >= rate * 0.495 {
+            return Coeffs::IDENTITY;
+        }
+        let a = 10f64.powf(gain_db / 40.0);
+        let w0 = std::f64::consts::TAU * freq / rate;
+        let (sin_w0, cos_w0) = w0.sin_cos();
+        let alpha = sin_w0 / (2.0 * q);
+        let a0 = 1.0 + alpha / a;
+        Coeffs {
+            b0: (1.0 + alpha * a) / a0,
+            b1: (-2.0 * cos_w0) / a0,
+            b2: (1.0 - alpha * a) / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha / a) / a0,
+        }
+    }
+
+    fn is_identity(&self) -> bool {
+        self.b0 == 1.0 && self.b1 == 0.0 && self.b2 == 0.0 && self.a1 == 0.0 && self.a2 == 0.0
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct BiquadState {
+    z1: f64,
+    z2: f64,
+}
+
+struct Band {
+    cur: Coeffs,
+    target: Coeffs,
+    step: Coeffs,
+    smooth_left: u32,
+    active: bool,
+    state: [BiquadState; TAIL_CH],
+}
+
+impl Band {
+    fn new() -> Self {
+        Band {
+            cur: Coeffs::IDENTITY,
+            target: Coeffs::IDENTITY,
+            step: Coeffs::ZERO,
+            smooth_left: 0,
+            active: false,
+            state: [BiquadState::default(); TAIL_CH],
+        }
+    }
+
+    fn set_immediate(&mut self, c: Coeffs) {
+        self.cur = c;
+        self.target = c;
+        self.smooth_left = 0;
+        self.active = !c.is_identity();
+        if !self.active {
+            self.state = [BiquadState::default(); TAIL_CH];
+        }
+    }
+
+    fn set_target(&mut self, c: Coeffs, ramp_frames: u32) {
+        if !self.active && c.is_identity() {
+            return;
+        }
+        if !self.active {
+            self.cur = Coeffs::IDENTITY;
+            self.state = [BiquadState::default(); TAIL_CH];
+            self.active = true;
+        }
+        self.target = c;
+        let n = ramp_frames.max(1);
+        let nf = n as f64;
+        self.step = Coeffs {
+            b0: (c.b0 - self.cur.b0) / nf,
+            b1: (c.b1 - self.cur.b1) / nf,
+            b2: (c.b2 - self.cur.b2) / nf,
+            a1: (c.a1 - self.cur.a1) / nf,
+            a2: (c.a2 - self.cur.a2) / nf,
+        };
+        self.smooth_left = n;
+    }
+
+    fn advance(&mut self) {
+        if self.smooth_left > 0 {
+            self.smooth_left -= 1;
+            if self.smooth_left == 0 {
+                self.cur = self.target;
+                if self.target.is_identity() {
+                    self.active = false;
+                    self.state = [BiquadState::default(); TAIL_CH];
+                }
+            } else {
+                self.cur.b0 += self.step.b0;
+                self.cur.b1 += self.step.b1;
+                self.cur.b2 += self.step.b2;
+                self.cur.a1 += self.step.a1;
+                self.cur.a2 += self.step.a2;
+            }
+        }
+    }
+
+    fn process(&mut self, ch: usize, x: f64) -> f64 {
+        let st = &mut self.state[ch];
+        let y = self.cur.b0 * x + st.z1;
+        // Silence decays into denormals, which are very slow on some CPUs.
+        let flush = |v: f64| if v.abs() < 1e-30 { 0.0 } else { v };
+        st.z1 = flush(self.cur.b1 * x - self.cur.a1 * y + st.z2);
+        st.z2 = flush(self.cur.b2 * x - self.cur.a2 * y);
+        y
+    }
+
+    fn reset_state(&mut self) {
+        self.state = [BiquadState::default(); TAIL_CH];
+    }
+}
+
+fn db_to_linear(db: f32) -> f64 {
+    10f64.powf(db as f64 / 20.0)
+}
+
+/// 10-band peaking equalizer with preamp and peak limiter; fixed-size, no heap allocation.
+pub(crate) struct Equalizer {
+    rate: f64,
+    ramp_frames: u32,
+    bands: [Band; EQ_BANDS],
+    preamp: f64,
+    target_preamp: f64,
+    preamp_step: f64,
+    preamp_left: u32,
+    mix: f64,
+    target_mix: f64,
+    mix_step: f64,
+    limiter: f64,
+    limiter_release: f64,
+}
+
+impl Equalizer {
+    pub(crate) fn new(rate: u32, settings: EqSettings) -> Self {
+        let rate = rate.max(1) as f64;
+        let ramp_frames = ((rate * RAMP_SECS as f64) as u32).max(1);
+        let limiter_release = (-1.0 / (rate * LIMITER_RELEASE_SECS)).exp();
+        let mut eq = Equalizer {
+            rate,
+            ramp_frames,
+            bands: std::array::from_fn(|_| Band::new()),
+            preamp: 1.0,
+            target_preamp: 1.0,
+            preamp_step: 0.0,
+            preamp_left: 0,
+            mix: 0.0,
+            target_mix: 0.0,
+            mix_step: 1.0 / ramp_frames as f64,
+            limiter: 1.0,
+            limiter_release,
+        };
+        eq.set_immediate(settings);
+        eq
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.mix > 0.0 || self.target_mix > 0.0
+    }
+
+    pub(crate) fn set_immediate(&mut self, settings: EqSettings) {
+        let s = settings.sanitized();
+        let m = if s.enabled { 1.0 } else { 0.0 };
+        self.mix = m;
+        self.target_mix = m;
+        let g = db_to_linear(s.preamp);
+        self.preamp = g;
+        self.target_preamp = g;
+        self.preamp_left = 0;
+        for i in 0..EQ_BANDS {
+            let c = Coeffs::peaking(self.rate, EQ_FREQS[i] as f64, EQ_Q, s.bands[i] as f64);
+            self.bands[i].set_immediate(c);
+        }
+        if !s.enabled {
+            self.reset_state();
+        }
+    }
+
+    pub(crate) fn set_target(&mut self, settings: EqSettings) {
+        let s = settings.sanitized();
+        let was_off = !self.is_active();
+        self.target_mix = if s.enabled { 1.0 } else { 0.0 };
+        let g = db_to_linear(s.preamp);
+        if was_off && s.enabled {
+            self.reset_state();
+            self.preamp = g;
+            self.target_preamp = g;
+            self.preamp_left = 0;
+            for i in 0..EQ_BANDS {
+                let c = Coeffs::peaking(self.rate, EQ_FREQS[i] as f64, EQ_Q, s.bands[i] as f64);
+                self.bands[i].set_immediate(c);
+            }
+            return;
+        }
+        self.target_preamp = g;
+        let n = self.ramp_frames.max(1);
+        self.preamp_step = (g - self.preamp) / n as f64;
+        self.preamp_left = n;
+        for i in 0..EQ_BANDS {
+            let c = Coeffs::peaking(self.rate, EQ_FREQS[i] as f64, EQ_Q, s.bands[i] as f64);
+            self.bands[i].set_target(c, n);
+        }
+    }
+
+    pub(crate) fn reset_state(&mut self) {
+        for b in &mut self.bands {
+            b.reset_state();
+        }
+        self.limiter = 1.0;
+    }
+
+    fn snap_mix(&mut self) {
+        self.mix = self.target_mix;
+        self.reset_state();
+    }
+
+    pub(crate) fn process_frame(&mut self, frame: &mut [f32]) {
+        if !self.is_active() {
+            return;
+        }
+        if self.mix < self.target_mix {
+            self.mix = (self.mix + self.mix_step).min(self.target_mix);
+        } else if self.mix > self.target_mix {
+            self.mix = (self.mix - self.mix_step).max(self.target_mix);
+        }
+        if self.preamp_left > 0 {
+            self.preamp_left -= 1;
+            if self.preamp_left == 0 {
+                self.preamp = self.target_preamp;
+            } else {
+                self.preamp += self.preamp_step;
+            }
+        }
+        for b in &mut self.bands {
+            b.advance();
+        }
+
+        let ch = frame.len().min(TAIL_CH);
+        let mut wet = [0.0f64; TAIL_CH];
+        let mut peak = 0.0f64;
+        for c in 0..ch {
+            let mut x = frame[c] as f64;
+            if !x.is_finite() {
+                x = 0.0;
+            }
+            for b in &mut self.bands {
+                if b.active {
+                    x = b.process(c, x);
+                }
+            }
+            x *= self.preamp;
+            if x.is_finite() {
+                peak = peak.max(x.abs());
+                wet[c] = x;
+            }
+        }
+        for &s in frame.iter().skip(ch) {
+            let x = s as f64 * self.preamp;
+            if x.is_finite() {
+                peak = peak.max(x.abs());
+            }
+        }
+
+        let needed = if peak > 1.0 { 1.0 / peak } else { 1.0 };
+        if needed < self.limiter {
+            self.limiter = needed;
+        } else {
+            self.limiter = 1.0 - (1.0 - self.limiter) * self.limiter_release;
+        }
+
+        let mix = self.mix;
+        for c in 0..ch {
+            let limited = (wet[c] * self.limiter).clamp(-1.0, 1.0);
+            let out = if mix >= 1.0 {
+                limited
+            } else {
+                let dry = frame[c] as f64;
+                (dry + (limited - dry) * mix).clamp(-1.0, 1.0)
+            };
+            frame[c] = out as f32;
+        }
+        for s in frame.iter_mut().skip(ch) {
+            let dry = *s as f64;
+            let w = if dry.is_finite() { (dry * self.preamp * self.limiter).clamp(-1.0, 1.0) } else { 0.0 };
+            let out = if mix >= 1.0 { w } else { (dry + (w - dry) * mix).clamp(-1.0, 1.0) };
+            *s = out as f32;
+        }
+
+        if self.mix == 0.0 && self.target_mix == 0.0 {
+            self.reset_state();
+        }
+    }
+
+    fn scale_extra(&self, s: f32) -> f32 {
+        let dry = s as f64;
+        let w = if dry.is_finite() { (dry * self.preamp * self.limiter).clamp(-1.0, 1.0) } else { 0.0 };
+        let out = if self.mix >= 1.0 { w } else { (dry + (w - dry) * self.mix).clamp(-1.0, 1.0) };
+        out as f32
+    }
+}
+
 /// The callback's state, kept apart from cpal so tests can drive it.
 struct Feeder {
     cons: Consumer<f32>,
@@ -297,11 +719,14 @@ struct Feeder {
     tail_left: u32,
     /// The buffer ran dry and nothing has come since.
     dry: bool,
+    eq: Equalizer,
+    eq_seq: u64,
 }
 
 impl Feeder {
     fn new(cons: Consumer<f32>, shared: Arc<Shared>, channels: usize, rate: u32) -> Feeder {
         let ramp_frames = ((rate as f32 * RAMP_SECS) as u32).max(1);
+        let (eq_seq, eq_settings) = shared.try_load_eq(u64::MAX).unwrap_or((0, EqSettings::default()));
         Feeder {
             cons,
             shared,
@@ -313,11 +738,22 @@ impl Feeder {
             tail: [0.0; TAIL_CH],
             tail_left: 0,
             dry: true,
+            eq: Equalizer::new(rate, eq_settings),
+            eq_seq,
         }
     }
 
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T]) {
         let ch = self.channels;
+        let paused = self.shared.paused.load(Ordering::Relaxed);
+        if let Some((seq, settings)) = self.shared.try_load_eq(self.eq_seq) {
+            self.eq_seq = seq;
+            if paused && self.gain == 0.0 {
+                self.eq.set_immediate(settings);
+            } else {
+                self.eq.set_target(settings);
+            }
+        }
         let discard = self.shared.discard_until.load(Ordering::Acquire);
         if self.consumed < discard {
             let n = ((discard - self.consumed) as usize).min(self.cons.slots());
@@ -328,25 +764,59 @@ impl Feeder {
             // Fade in whatever comes after a jump.
             self.gain = 0.0;
             self.tail_left = 0;
+            self.eq.snap_mix();
         }
-        let paused = self.shared.paused.load(Ordering::Relaxed);
         let target = if paused { 0.0 } else { f32::from_bits(self.shared.gain.load(Ordering::Relaxed)) };
         let mut filled = 0;
         if !(paused && self.gain == 0.0) {
             let n = out.len().min(self.cons.slots()) / ch * ch;
             if let Ok(chunk) = self.cons.read_chunk(n) {
                 let (a, b) = chunk.as_slices();
-                for (i, (o, &s)) in out.iter_mut().zip(a.iter().chain(b)).enumerate() {
-                    let c = i % ch;
-                    if c == 0 {
+                if !self.eq.is_active() {
+                    for (i, (o, &s)) in out.iter_mut().zip(a.iter().chain(b)).enumerate() {
+                        let c = i % ch;
+                        if c == 0 {
+                            let g = self.gain;
+                            self.gain = if g < target { (g + self.step).min(target) } else { (g - self.step).max(target) };
+                        }
+                        let v = s * self.gain;
+                        if c < TAIL_CH {
+                            self.tail[c] = v;
+                        }
+                        *o = T::from_sample(v);
+                    }
+                } else {
+                    let mut src = a.iter().chain(b).copied();
+                    let mut frame = [0.0f32; TAIL_CH];
+                    for out_frame in out[..n].chunks_exact_mut(ch) {
                         let g = self.gain;
                         self.gain = if g < target { (g + self.step).min(target) } else { (g - self.step).max(target) };
+                        if ch <= TAIL_CH {
+                            for s in &mut frame[..ch] {
+                                *s = src.next().unwrap_or(0.0);
+                            }
+                            self.eq.process_frame(&mut frame[..ch]);
+                            for c in 0..ch {
+                                let v = frame[c] * self.gain;
+                                self.tail[c] = v;
+                                out_frame[c] = T::from_sample(v);
+                            }
+                        } else {
+                            for s in &mut frame {
+                                *s = src.next().unwrap_or(0.0);
+                            }
+                            self.eq.process_frame(&mut frame);
+                            for c in 0..TAIL_CH {
+                                let v = frame[c] * self.gain;
+                                self.tail[c] = v;
+                                out_frame[c] = T::from_sample(v);
+                            }
+                            for o in &mut out_frame[TAIL_CH..] {
+                                let v = self.eq.scale_extra(src.next().unwrap_or(0.0)) * self.gain;
+                                *o = T::from_sample(v);
+                            }
+                        }
                     }
-                    let v = s * self.gain;
-                    if c < TAIL_CH {
-                        self.tail[c] = v;
-                    }
-                    *o = T::from_sample(v);
                 }
                 chunk.commit_all();
                 self.consumed += n as u64;
@@ -1243,7 +1713,7 @@ pub(crate) mod tests {
             let markers: Markers = Default::default();
             let mut dec = Dec::new(markers.clone());
             let (prod, cons) = RingBuffer::new(buffer_frames * 2);
-            let shared = Arc::new(Shared::new(1.0, false));
+            let shared = Arc::new(Shared::new(1.0, false, EqSettings::default()));
             dec.handle(DecMsg::Output { prod, shared: shared.clone(), rate, channels: 2 });
             Rig { dec, cons, shared, markers, got: Vec::new(), seen: VecDeque::new() }
         }
@@ -1616,7 +2086,7 @@ pub(crate) mod tests {
 
     fn feeder(rate: u32, cap: usize) -> (Feeder, Producer<f32>, Arc<Shared>) {
         let (prod, cons) = RingBuffer::new(cap);
-        let shared = Arc::new(Shared::new(1.0, false));
+        let shared = Arc::new(Shared::new(1.0, false, EqSettings::default()));
         (Feeder::new(cons, shared.clone(), 2, rate), prod, shared)
     }
 
@@ -1822,6 +2292,199 @@ pub(crate) mod tests {
             rig.dec.handle(DecMsg::Start { epoch: 1, uid: 1, source, pos: 0.0, gain: 1.0 });
             rig.run_to_end(1);
             assert_eq!(rig.seen.back().map(|m| m.cut), Some(cut), "{name}");
+        }
+    }
+
+    #[test]
+    fn eq_off_is_bit_exact() {
+        let disabled = EqSettings { enabled: false, preamp: 6.0, bands: [12.0; EQ_BANDS] };
+        let mut eq = Equalizer::new(44100, disabled);
+        assert!(!eq.is_active());
+        let samples = [0.0f32, -0.0, 0.1234567, -0.8765432, 0.9999999, -1.0, 1.0, 1.05];
+        for pair in samples.chunks_exact(2) {
+            let mut frame = [pair[0], pair[1]];
+            eq.process_frame(&mut frame);
+            assert_eq!(frame[0].to_bits(), pair[0].to_bits());
+            assert_eq!(frame[1].to_bits(), pair[1].to_bits());
+        }
+
+        let (prod, cons) = RingBuffer::new(4096);
+        let shared = Arc::new(Shared::new(1.0, false, disabled));
+        let mut f = Feeder::new(cons, shared, 2, 1000);
+        let mut prod = prod;
+        for _ in 0..40 {
+            prod.push(0.1234567).unwrap();
+            prod.push(-0.8765432).unwrap();
+        }
+        let mut out = vec![0f32; 80];
+        f.fill(&mut out);
+        for frame in out[40..].chunks_exact(2) {
+            assert_eq!(frame[0].to_bits(), 0.1234567f32.to_bits());
+            assert_eq!(frame[1].to_bits(), (-0.8765432f32).to_bits());
+        }
+    }
+
+    fn measure_eq_db(rate: u32, settings: EqSettings, freq: f64, amp: f64) -> (f64, f64) {
+        let mut eq = Equalizer::new(rate, settings);
+        let len = rate as usize / 2;
+        let mut out = Vec::with_capacity(len);
+        for i in 0..len {
+            let s = ((i as f64 * freq * std::f64::consts::TAU / rate as f64).sin() * amp) as f32;
+            let mut frame = [s, 0.0];
+            eq.process_frame(&mut frame);
+            assert_eq!(frame[1], 0.0, "channels should stay independent");
+            out.push(frame[0] as f64);
+        }
+        let (got_amp, residual) = fit_sine(&out[len / 2..], freq, rate as f64);
+        (20.0 * (got_amp / amp).log10(), residual)
+    }
+
+    #[test]
+    fn eq_bands_boost_and_cut_at_center_frequencies() {
+        for &(idx, freq) in &[(0, 32.0), (1, 64.0), (3, 250.0), (5, 1000.0), (7, 4000.0), (9, 16000.0)] {
+            for gain_db in [6.0f32, -6.0f32] {
+                let mut bands = [0.0; EQ_BANDS];
+                bands[idx] = gain_db;
+                let settings = EqSettings { enabled: true, preamp: 0.0, bands };
+                let (measured, residual) = measure_eq_db(44100, settings, freq, 0.25);
+                assert!((measured - gain_db as f64).abs() < 0.15, "band {idx} ({freq} Hz) at {gain_db} dB: got {measured:.3} dB");
+                assert!(residual < 1e-3, "band {idx} ({freq} Hz) residual {residual}");
+            }
+        }
+        // Boosting 1 kHz should barely affect 64 Hz.
+        let mut bands = [0.0; EQ_BANDS];
+        bands[5] = 6.0;
+        let (off_db, _) = measure_eq_db(44100, EqSettings { enabled: true, preamp: 0.0, bands }, 64.0, 0.25);
+        assert!(off_db.abs() < 0.25, "1 kHz boost moved 64 Hz by {off_db:.3} dB");
+    }
+
+    #[test]
+    fn eq_preamp_and_flat_response() {
+        let mut flat = Equalizer::new(44100, EqSettings { enabled: true, preamp: 0.0, bands: [0.0; EQ_BANDS] });
+        let mut frame = [0.25f32, -0.5];
+        flat.process_frame(&mut frame);
+        assert!((frame[0] - 0.25).abs() < 1e-6);
+        assert!((frame[1] + 0.5).abs() < 1e-6);
+
+        let mut cut = Equalizer::new(44100, EqSettings { enabled: true, preamp: -6.0, bands: [0.0; EQ_BANDS] });
+        let want_cut = 10f32.powf(-6.0 / 20.0);
+        let mut frame = [0.8f32, -0.4];
+        cut.process_frame(&mut frame);
+        assert!((frame[0] - 0.8 * want_cut).abs() < 1e-5);
+        assert!((frame[1] + 0.4 * want_cut).abs() < 1e-5);
+
+        let mut boost = Equalizer::new(44100, EqSettings { enabled: true, preamp: 6.0, bands: [0.0; EQ_BANDS] });
+        let want_boost = 10f32.powf(6.0 / 20.0);
+        let mut frame = [0.2f32, -0.3];
+        boost.process_frame(&mut frame);
+        assert!((frame[0] - 0.2 * want_boost).abs() < 1e-5);
+        assert!((frame[1] + 0.3 * want_boost).abs() < 1e-5);
+    }
+
+    #[test]
+    fn eq_prevents_clipping() {
+        let mut bands = [0.0; EQ_BANDS];
+        bands[5] = 12.0;
+        let mut eq = Equalizer::new(44100, EqSettings { enabled: true, preamp: 12.0, bands });
+        let mut max_out = 0.0f32;
+        for i in 0..4410 {
+            let s = ((i as f64 * 1000.0 * std::f64::consts::TAU / 44100.0).sin() * 0.9) as f32;
+            let mut frame = [s, -s];
+            eq.process_frame(&mut frame);
+            for sample in frame {
+                assert!(sample.is_finite() && sample.abs() <= 1.0, "clipped: {sample}");
+                max_out = max_out.max(sample.abs());
+            }
+        }
+        assert!(max_out > 0.9, "limiter over-attenuated signal: {max_out}");
+
+        let mut eq = Equalizer::new(44100, EqSettings { enabled: true, preamp: 12.0, bands: [0.0; EQ_BANDS] });
+        let mut spike = [0.95f32, -0.95];
+        eq.process_frame(&mut spike);
+        assert!(spike[0].abs() <= 1.0 && spike[1].abs() <= 1.0);
+    }
+
+    #[test]
+    fn eq_low_rate_sanitization_and_presets() {
+        // At 22.05 kHz, the 16 kHz band is above Nyquist and must stay stable.
+        let mut eq = Equalizer::new(22050, EqSettings { enabled: true, preamp: 12.0, bands: [12.0; EQ_BANDS] });
+        for i in 0..2000 {
+            let s = ((i as f64 * 440.0 * std::f64::consts::TAU / 22050.0).sin() * 0.5) as f32;
+            let mut frame = [s, s];
+            eq.process_frame(&mut frame);
+            assert!(frame.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        }
+
+        let clean = EqSettings {
+            enabled: true,
+            preamp: 50.0,
+            bands: [-50.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 3.5, 0.0, 0.0, 0.0, 0.0, 12.0],
+        }
+        .sanitized();
+        assert_eq!(clean.preamp, EQ_MAX_DB);
+        assert_eq!(clean.bands[0], EQ_MIN_DB);
+        assert_eq!(clean.bands[1], 0.0);
+        assert_eq!(clean.bands[2], 0.0);
+        assert_eq!(clean.bands[3], 0.0);
+        assert_eq!(clean.bands[4], 3.5);
+        assert_eq!(clean.bands[9], EQ_MAX_DB);
+
+        assert!(!EQ_PRESETS.is_empty());
+        for p in EQ_PRESETS {
+            assert!((EQ_MIN_DB..=EQ_MAX_DB).contains(&p.preamp));
+            assert!(p.bands.iter().all(|g| (EQ_MIN_DB..=EQ_MAX_DB).contains(g)));
+            let s = EqSettings { enabled: true, preamp: p.preamp, bands: p.bands };
+            assert_eq!(s.preset_name(), Some(p.name));
+        }
+        let custom = EqSettings { enabled: true, preamp: 1.5, bands: [1.0; EQ_BANDS] };
+        assert_eq!(custom.preset_name(), None);
+    }
+
+    #[test]
+    fn eq_settles_to_zero_in_silence() {
+        let mut eq = Equalizer::new(44100, EqSettings { enabled: true, preamp: 0.0, bands: [6.0; EQ_BANDS] });
+        for i in 0..44100 {
+            let s = (i as f32 * 0.05).sin() * 0.5;
+            eq.process_frame(&mut [s, -s]);
+        }
+        for _ in 0..44100 * 20 {
+            eq.process_frame(&mut [0.0, 0.0]);
+        }
+        assert!(eq.bands.iter().flat_map(|b| &b.state[..2]).all(|st| st.z1 == 0.0 && st.z2 == 0.0));
+    }
+
+    #[test]
+    fn eq_live_updates_and_bypass_through_feeder() {
+        let (mut f, mut prod, shared) = feeder(1000, 4096);
+        let push = |prod: &mut Producer<f32>, frames: usize| {
+            for _ in 0..frames {
+                prod.push(0.4).unwrap();
+                prod.push(-0.3).unwrap();
+            }
+        };
+        push(&mut prod, 40);
+        let mut out = vec![0f32; 80];
+        f.fill(&mut out);
+        for frame in out[40..].chunks_exact(2) {
+            assert_eq!(frame[0].to_bits(), 0.4f32.to_bits());
+            assert_eq!(frame[1].to_bits(), (-0.3f32).to_bits());
+        }
+
+        // Turn EQ on live: fades smoothly to -6 dB.
+        shared.set_eq(EqSettings { enabled: true, preamp: -6.0, bands: [0.0; EQ_BANDS] });
+        push(&mut prod, 40);
+        f.fill(&mut out);
+        let want = 0.4 * 10f32.powf(-6.0 / 20.0);
+        assert!((out[78] - want).abs() < 1e-4, "got {}, want {want}", out[78]);
+        assert!(out.chunks_exact(2).all(|c| c[0] >= want - 1e-4 && c[0] <= 0.4 + 1e-4));
+
+        // Turn EQ back off live: returns to bit-exact passthrough after the ramp.
+        shared.set_eq(EqSettings::default());
+        push(&mut prod, 40);
+        f.fill(&mut out);
+        for frame in out[40..].chunks_exact(2) {
+            assert_eq!(frame[0].to_bits(), 0.4f32.to_bits());
+            assert_eq!(frame[1].to_bits(), (-0.3f32).to_bits());
         }
     }
 }

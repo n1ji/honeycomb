@@ -96,6 +96,14 @@ export function stages(t: Track, sig: Signal | null, volume: number): Stage[] {
     list.push({ state: "info", title: "No ReplayGain tags", detail: "This song plays at its own volume" });
   }
 
+  if (sig?.trackId === t.id && sig.equalizer) {
+    list.push({
+      state: "change",
+      title: `Equalizer (${sig.equalizer})`,
+      detail: "10-band equalizer is on, shaping the sound before output",
+    });
+  }
+
   if (volume >= 1) {
     list.push({ state: "ok", title: "Volume at 100%", detail: "The samples go out as they are" });
   } else {

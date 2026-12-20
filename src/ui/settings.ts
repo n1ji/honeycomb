@@ -1,5 +1,5 @@
 import { ask, open } from "@tauri-apps/plugin-dialog";
-import { api } from "../api";
+import { api, EqInfo, EqPreset, EqSettings } from "../api";
 import { store } from "../store";
 import { fmtDate, h, toast } from "../util";
 import { run } from "./actions";
@@ -107,6 +107,199 @@ function replayGainSection(): HTMLElement[] {
       { class: "muted" },
       "Evens out the volume between songs using the ReplayGain tags in your files, without changing the files. Songs without the tags play as they are; a ReplayGain scanner can add them.",
     ),
+  ];
+}
+
+let cachedEqInfo: EqInfo | null = null;
+async function getEqInfo(): Promise<EqInfo> {
+  if (!cachedEqInfo) cachedEqInfo = await api.eqInfo();
+  return cachedEqInfo;
+}
+
+function savedEq(bandsCount: number): EqSettings {
+  const fallback: EqSettings = { enabled: false, preamp: 0, bands: Array<number>(bandsCount).fill(0) };
+  const raw = store.settings.eq;
+  if (!raw) return fallback;
+  try {
+    const p = JSON.parse(raw) as Partial<EqSettings>;
+    if (typeof p !== "object" || p === null) return fallback;
+    const bands =
+      Array.isArray(p.bands) && p.bands.length === bandsCount
+        ? p.bands.map((v) => (typeof v === "number" && Number.isFinite(v) ? v : 0))
+        : fallback.bands;
+    return {
+      enabled: Boolean(p.enabled),
+      preamp: typeof p.preamp === "number" && Number.isFinite(p.preamp) ? p.preamp : 0,
+      bands,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function fmtFreq(hz: number): string {
+  return hz >= 1000 ? `${+(hz / 1000).toFixed(1)}k` : String(Math.round(hz));
+}
+
+function fmtDb(db: number, unit = false): string {
+  const v = Math.abs(db) < 0.05 ? 0 : db;
+  const sign = v > 0 ? "+" : v < 0 ? "−" : "";
+  const num = Number.isInteger(v) ? String(Math.abs(v)) : Math.abs(v).toFixed(1);
+  return `${sign}${num}${unit ? " dB" : ""}`;
+}
+
+function matchPreset(eq: EqSettings, presets: EqPreset[]): string {
+  const hit = presets.find(
+    (p) => Math.abs(p.preamp - eq.preamp) < 0.05 && p.bands.every((g, i) => Math.abs(g - eq.bands[i]) < 0.05),
+  );
+  return hit ? hit.id : "custom";
+}
+
+function equalizerSection(info: EqInfo): HTMLElement[] {
+  const eq = savedEq(info.freqs.length);
+
+  // Coalesce rapid slider drags so IPC calls stay in order without piling up.
+  let pending: EqSettings | null = null;
+  let flushing = false;
+  const push = () => {
+    pending = { enabled: eq.enabled, preamp: eq.preamp, bands: [...eq.bands] };
+    store.settings.eq = JSON.stringify(pending);
+    if (flushing) return;
+    flushing = true;
+    run(async () => {
+      try {
+        while (pending) {
+          const next = pending;
+          pending = null;
+          await api.setEq(next);
+        }
+      } finally {
+        flushing = false;
+      }
+    });
+  };
+
+  const toggle = h("input", { type: "checkbox", checked: eq.enabled });
+  const preset = h("select", { class: "input eq-preset", "aria-label": "Equalizer preset" });
+  for (const p of info.presets) preset.append(h("option", { value: p.id }, p.name));
+  const customOpt = h("option", { value: "custom", disabled: true }, "Custom");
+  preset.append(customOpt);
+
+  const preampInput = h("input", {
+    type: "range",
+    class: "eq-preamp-slider",
+    min: info.minDb,
+    max: info.maxDb,
+    step: 0.5,
+    value: eq.preamp,
+    title: "Preamp (double-click to reset)",
+  });
+  const preampVal = h("span", { class: "eq-preamp-val muted" });
+
+  const bandInputs: HTMLInputElement[] = [];
+  const bandVals: HTMLElement[] = [];
+  const bandsRow = h("div", { class: "eq-bands" });
+
+  for (let i = 0; i < info.freqs.length; i++) {
+    const freq = info.freqs[i];
+    const val = h("span", { class: "eq-val muted" });
+    const input = h("input", {
+      type: "range",
+      class: "eq-slider",
+      min: info.minDb,
+      max: info.maxDb,
+      step: 0.5,
+      value: eq.bands[i],
+      "aria-label": `${fmtFreq(freq)} Hz`,
+      title: `${fmtFreq(freq)} Hz (double-click to reset)`,
+    });
+    input.addEventListener("input", () => {
+      eq.bands[i] = Number(input.value);
+      sync();
+      push();
+    });
+    input.addEventListener("dblclick", () => {
+      eq.bands[i] = 0;
+      sync();
+      push();
+    });
+    bandInputs.push(input);
+    bandVals.push(val);
+    bandsRow.append(
+      h(
+        "div",
+        { class: "eq-band" },
+        val,
+        h("div", { class: "eq-slider-wrap" }, input),
+        h("span", { class: "eq-freq muted" }, fmtFreq(freq)),
+      ),
+    );
+  }
+
+  const panel = h(
+    "div",
+    { class: "eq-panel" },
+    h("div", { class: "eq-preamp" }, h("span", {}, "Preamp"), preampInput, preampVal),
+    bandsRow,
+  );
+
+  const sync = () => {
+    toggle.checked = eq.enabled;
+    panel.classList.toggle("off", !eq.enabled);
+    const matched = matchPreset(eq, info.presets);
+    customOpt.hidden = matched !== "custom";
+    preset.value = matched;
+    preampInput.value = String(eq.preamp);
+    preampVal.textContent = fmtDb(eq.preamp, true);
+    preampVal.classList.toggle("changed", Math.abs(eq.preamp) >= 0.05);
+    for (let i = 0; i < bandInputs.length; i++) {
+      bandInputs[i].value = String(eq.bands[i]);
+      bandVals[i].textContent = fmtDb(eq.bands[i]);
+      bandVals[i].classList.toggle("changed", Math.abs(eq.bands[i]) >= 0.05);
+    }
+  };
+
+  toggle.addEventListener("change", () => {
+    eq.enabled = toggle.checked;
+    sync();
+    push();
+  });
+  preset.addEventListener("change", () => {
+    const p = info.presets.find((x) => x.id === preset.value);
+    if (!p) return;
+    eq.preamp = p.preamp;
+    eq.bands = [...p.bands];
+    sync();
+    push();
+  });
+  preampInput.addEventListener("input", () => {
+    eq.preamp = Number(preampInput.value);
+    sync();
+    push();
+  });
+  preampInput.addEventListener("dblclick", () => {
+    eq.preamp = 0;
+    sync();
+    push();
+  });
+
+  const reset = button("Reset", () => {
+    eq.preamp = 0;
+    eq.bands = Array<number>(info.freqs.length).fill(0);
+    sync();
+    push();
+  });
+
+  sync();
+  return [
+    h(
+      "div",
+      { class: "eq-head" },
+      h("label", { class: "check" }, toggle, "Equalizer"),
+      h("div", { class: "row" }, preset, reset),
+    ),
+    panel,
+    h("p", { class: "muted" }, "Off by default; when off, audio passes through untouched. Double-click any slider to reset it to 0 dB."),
   ];
 }
 
@@ -470,6 +663,16 @@ export async function openSettings() {
     ["panelColor", "--panel", colorSetting("panelColor", "--panel")],
   ];
 
+  const eqSlot = h("div", { class: "eq-section" });
+  if (cachedEqInfo) {
+    eqSlot.append(...equalizerSection(cachedEqInfo));
+  } else {
+    void run(async () => {
+      const info = await getEqInfo();
+      eqSlot.replaceChildren(...equalizerSection(info));
+    });
+  }
+
   m.body.append(
     h("h3", {}, "Library"),
     folderList,
@@ -490,6 +693,7 @@ export async function openSettings() {
     serverOptions,
     h("p", { class: "muted" }, `${store.libraryCount().toLocaleString()} tracks in library. Honeycomb never moves or deletes your files.`),
     ...replayGainSection(),
+    eqSlot,
     h("h3", {}, "Lyrics"),
     lyricsToggle(),
     h(

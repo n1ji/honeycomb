@@ -142,7 +142,7 @@ Converting and reading Rockbox play counts were done in October; Rockbox scrobbl
 Lyrics were done in October.
 
 - An album art grid view.
-- A basic equalizer.
+- A basic equalizer (done on dev: 10 bands, a preamp and presets).
 - 🟡 Fix: changing the queue in the last 2 seconds of a track (#3) is fixed in code (live in 0.1.1) and needs a listening test. Unreadable files being re-read on every rescan (#6) is fixed on dev. Still open: why 64 files fail to read (#2); Settings → Library → Unreadable files now shows the reasons.
 
 **Done when:** Honeycomb works as someone's only player for two weeks without them going back.

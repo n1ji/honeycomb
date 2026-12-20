@@ -762,6 +762,33 @@ fn player_remove_upcoming(state: State<AppState>, items: Vec<(usize, i64)>) {
     state.player.send(Cmd::RemoveUpcoming(items));
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EqInfo {
+    freqs: [f32; kaseki::EQ_BANDS],
+    min_db: f32,
+    max_db: f32,
+    presets: Vec<kaseki::EqPreset>,
+}
+
+#[tauri::command]
+fn eq_info() -> EqInfo {
+    EqInfo {
+        freqs: kaseki::EQ_FREQS,
+        min_db: kaseki::EQ_MIN_DB,
+        max_db: kaseki::EQ_MAX_DB,
+        presets: kaseki::EQ_PRESETS.to_vec(),
+    }
+}
+
+#[tauri::command]
+fn player_eq(state: State<AppState>, eq: kaseki::EqSettings) -> CmdResult<()> {
+    let eq = eq.sanitized();
+    state.player.send(Cmd::Eq(eq));
+    let json = serde_json::to_string(&eq).map_err(err)?;
+    db::set_setting(&state.conn(), "eq", &json).map_err(err)
+}
+
 // ---------- artwork protocol ----------
 
 /// A track's cover: from its file, or for a server song, from the server.
@@ -880,7 +907,11 @@ pub fn run() {
             let setting = |key: &str| settings.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
             let volume = setting("volume").and_then(|v| v.parse().ok()).unwrap_or(0.8);
             let rg_mode = RgMode::parse(setting("replayGain").unwrap_or("off"));
-            let player = player::spawn(app.handle().clone(), db_path.clone(), volume, rg_mode);
+            let eq = setting("eq")
+                .and_then(|v| serde_json::from_str::<kaseki::EqSettings>(v).ok())
+                .map(kaseki::EqSettings::sanitized)
+                .unwrap_or_default();
+            let player = player::spawn(app.handle().clone(), db_path.clone(), volume, rg_mode, eq);
             media::init(app.handle(), player.clone());
             app.manage(AppState {
                 db: Mutex::new(conn),
@@ -960,6 +991,8 @@ pub fn run() {
             player_cmd,
             player_remove,
             player_remove_upcoming,
+            eq_info,
+            player_eq,
             servers::servers,
             servers::server_add,
             servers::server_sync,

@@ -18,7 +18,7 @@ use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime};
 
-use crate::kaseki::{self, DecMsg, Marker, Markers, Output, PlanItem, Source};
+use crate::kaseki::{self, DecMsg, EqSettings, Marker, Markers, Output, PlanItem, Source};
 use crate::db;
 use crate::models::{ReplayGain, now_secs};
 
@@ -104,6 +104,7 @@ pub enum Cmd {
     /// Seek relative to the current position, in seconds.
     SeekBy(f64),
     Volume(f32),
+    Eq(EqSettings),
     ReplayGain(RgMode),
     Shuffle(bool),
     Repeat(Repeat),
@@ -151,6 +152,8 @@ struct Signal {
     replay_gain: Option<f32>,
     /// ReplayGain is on but the song has no gain tags.
     replay_gain_missing: bool,
+    /// Preset name (or "Custom") when the equalizer is on.
+    equalizer: Option<String>,
     /// The output this song plays through. While the output is closed (paused
     /// for a while) it stays what it was for the same song; `None` until the
     /// song has played, or with no device.
@@ -208,11 +211,17 @@ struct Played {
     last_played: i64,
 }
 
-pub fn spawn<R: Runtime>(app: AppHandle<R>, db_path: PathBuf, volume: f32, rg_mode: RgMode) -> PlayerHandle {
+pub fn spawn<R: Runtime>(
+    app: AppHandle<R>,
+    db_path: PathBuf,
+    volume: f32,
+    rg_mode: RgMode,
+    eq: EqSettings,
+) -> PlayerHandle {
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("audio".into())
-        .spawn(move || Engine::new(app, db_path, volume, rg_mode).run(rx))
+        .spawn(move || Engine::new(app, db_path, volume, rg_mode, eq).run(rx))
         .expect("spawn audio thread");
     PlayerHandle { tx }
 }
@@ -247,6 +256,7 @@ struct Engine<R: Runtime> {
     repeat: Repeat,
     volume: f32,
     rg_mode: RgMode,
+    eq: EqSettings,
     next_uid: u64,
     error: Option<String>,
     /// Name of the device the output plays on.
@@ -273,7 +283,7 @@ struct Engine<R: Runtime> {
 }
 
 impl<R: Runtime> Engine<R> {
-    fn new(app: AppHandle<R>, db_path: PathBuf, volume: f32, rg_mode: RgMode) -> Self {
+    fn new(app: AppHandle<R>, db_path: PathBuf, volume: f32, rg_mode: RgMode, eq: EqSettings) -> Self {
         let markers = Markers::default();
         Engine {
             app,
@@ -296,6 +306,7 @@ impl<R: Runtime> Engine<R> {
             repeat: Repeat::Off,
             volume,
             rg_mode,
+            eq: eq.sanitized(),
             next_uid: 1,
             error: None,
             device: None,
@@ -368,7 +379,7 @@ impl<R: Runtime> Engine<R> {
         self.poll();
         match cmd {
             // These carry on skipping, or replace the song anyway.
-            Cmd::Next | Cmd::Prev | Cmd::Volume(_) | Cmd::Emit | Cmd::Enqueue(..) | Cmd::Load(..) | Cmd::Jump(_) | Cmd::Clear => {}
+            Cmd::Next | Cmd::Prev | Cmd::Volume(_) | Cmd::Eq(_) | Cmd::Emit | Cmd::Enqueue(..) | Cmd::Load(..) | Cmd::Jump(_) | Cmd::Clear => {}
             _ => self.land(),
         }
         match cmd {
@@ -445,6 +456,12 @@ impl<R: Runtime> Engine<R> {
                 self.volume = v.clamp(0.0, 1.0);
                 if let Some(o) = &self.out {
                     o.shared.set_volume(self.volume);
+                }
+            }
+            Cmd::Eq(eq) => {
+                self.eq = eq.sanitized();
+                if let Some(o) = &self.out {
+                    o.shared.set_eq(self.eq);
                 }
             }
             Cmd::ReplayGain(mode) => {
@@ -667,7 +684,7 @@ impl<R: Runtime> Engine<R> {
             return Ok(());
         }
         self.close_output();
-        let (out, prod) = Output::open(rate, self.volume, self.paused)?;
+        let (out, prod) = Output::open(rate, self.volume, self.paused, self.eq)?;
         eprintln!(
             "kaseki: audio output: {} at {} Hz{}",
             out.device.as_deref().unwrap_or("default device"),
@@ -990,6 +1007,7 @@ impl<R: Runtime> Engine<R> {
                 source: self.probed.as_ref().and_then(|p| p.1.clone()),
                 replay_gain,
                 replay_gain_missing: self.rg_mode != RgMode::Off && replay_gain.is_none(),
+                equalizer: self.eq.enabled.then(|| self.eq.preset_name().unwrap_or("Custom").to_string()),
                 output: self
                     .out
                     .as_ref()
@@ -1282,7 +1300,7 @@ mod tests {
             }
             let db_path = dir.join("library.db");
             db::migrate(&db::open(&db_path).unwrap()).unwrap();
-            let player = spawn(app.handle().clone(), db_path, 0.0, RgMode::Off);
+            let player = spawn(app.handle().clone(), db_path, 0.0, RgMode::Off, EqSettings::default());
             Rig { player, log, _app: app }
         }
 
