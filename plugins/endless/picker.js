@@ -139,6 +139,8 @@ export function pick(
   },
 ) {
   if (!tracks.length || count <= 0) return [];
+  // The picks follow the seed, so it must not come up again and its artist counts as just played.
+  if (seedId !== undefined) queue = [...queue, seedId];
 
   // Look up only the seed and the last ARTIST_GAP queued tracks (<= 5 IDs) without allocating a 100k Map.
   const targetSeedId = seedId ?? queue[queue.length - 1];

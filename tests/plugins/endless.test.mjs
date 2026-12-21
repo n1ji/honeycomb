@@ -141,6 +141,13 @@ test("unanalyzed tracks participate gracefully without crashing", () => {
   assert.equal(uIds.length, 5);
 });
 
+test("moreLikeThis never picks the seed again, or its artist right after it", () => {
+  const lib = songs(60, (id) => ({ grit: id, punch: id, density: id, loved: id === 30, artist: id === 30 || id === 31 ? "Same" : `Artist ${id}` }));
+  const ids = pick(lib, { ...options, queue: [1], count: 10, seedId: 30, moreLikeThis: true });
+  assert.ok(!ids.includes(30), String(ids));
+  assert.notEqual(ids[0], 31);
+});
+
 test("moreLikeThis with explicit seedId clusters around seed even when other tracks follow it", () => {
   const lib = [
     song(1, { grit: 85, punch: 80, density: 90, bpm: 140 }),
