@@ -155,6 +155,7 @@ pub struct Playlist {
     /// "manual" or "smart"
     pub kind: String,
     pub rules: Option<SmartRules>,
+    pub readonly: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

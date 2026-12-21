@@ -274,6 +274,7 @@ body {
 }
 
 .nav-icon {
+  flex-shrink: 0;
   width: 16px;
   text-align: center;
   color: var(--accent);
@@ -281,8 +282,36 @@ body {
 
 .nav-label {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.nav-lock {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.nav-lock .icon {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.nav-item:hover .nav-lock {
+  opacity: 1;
+}
+
+.nav-item.active .nav-lock {
+  color: var(--text);
+  opacity: 0.65;
+}
+
+.nav-item.active:hover .nav-lock {
+  opacity: 0.85;
 }
 
 .badge {

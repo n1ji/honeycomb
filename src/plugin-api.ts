@@ -140,7 +140,7 @@ export interface PluginContext {
     list(): Promise<Playlist[]>;
     /** A new manual playlist. */
     create(name: string, trackIds: number[]): Promise<Playlist>;
-    /** Replace a manual playlist's tracks. */
+    /** Replace a manual playlist's tracks (fails if `readonly` is true). */
     setTracks(id: number, trackIds: number[]): Promise<void>;
     trackIds(id: number): Promise<number[]>;
     /** Show a playlist in the track list. */

@@ -18,7 +18,7 @@ and uses it as the GitHub release notes.
 - Editing tags works on Windows now. Saving used to fail with "Access is denied" (your files weren't harmed).
 - Media keys and the Windows Now Playing display work for songs with a cover now. Before, Windows showed nothing for them, and pause didn't pause.
 - Pressing Play (or Space) with an empty queue now starts the list you're looking at, from the selected song if there is one.
-- Server playlists behave better now: syncing keeps songs that are only on your computer, very long playlists get through instead of getting stuck, and Honeycomb tells you if the server refuses a change.
+- Server playlists behave better now: syncing keeps songs that are only on your computer, very long playlists get through instead of getting stuck, and Honeycomb tells you if the server refuses a change. Playlists the server doesn't let you change now show a small lock and no longer take songs.
 
 ## 0.3.0, 2026-11-30
 

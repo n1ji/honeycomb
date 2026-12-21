@@ -1,7 +1,7 @@
 import { api, Track } from "../api";
 import { artistOf, SortKey, store } from "../store";
 import { $, fmtDate, fmtTime, h, heart, modKey, moveItems, stars } from "../util";
-import { openTrackMenu, removeSelected, run, setLoved, setRating } from "./actions";
+import { canEdit, openTrackMenu, removeSelected, run, setLoved, setRating } from "./actions";
 import { openColumnsCustomizer, setLayoutSetting } from "./customize";
 import { dragFrom, saveSetting } from "./layout";
 import { MenuItem, openMenu, SEP } from "./menu";
@@ -473,9 +473,9 @@ export function offlineMark(id: number): HTMLElement | null {
   return s === "downloading" ? h("span", { class: "offline-mark", title: "Downloading to this computer" }, "↓") : h("span", { class: "offline-mark", title: "On this computer" }, "●");
 }
 
-/** Rows can be dragged into a new order in the queue and manual playlists, unless a column sort hides the real order. */
+/** Rows can be dragged into a new order in the queue and editable playlists, unless a column sort hides the real order. */
 function canReorder(): boolean {
-  return positional() && !store.sort;
+  return !store.sort && (store.view.kind === "queue" || (store.view.kind === "playlist" && canEdit(store.currentPlaylist)));
 }
 
 /** The visible row the dragged rows would land before (the row count means after the last), or null outside a reorder. */
@@ -512,7 +512,7 @@ async function reorder(from: number[], row: number) {
     await api.moveInQueue(from, to);
   } else {
     const pl = store.currentPlaylist;
-    if (pl?.kind !== "manual") return;
+    if (!pl || !canEdit(pl)) return;
     await api.setPlaylistTracks(pl.id, out);
   }
   // Show the new order now; the queue's own update arrives with the same order.

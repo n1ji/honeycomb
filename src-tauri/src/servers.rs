@@ -134,7 +134,7 @@ fn spawn_sync(app: AppHandle, id: i64, quiet: bool) {
         match result {
             Ok((r, conn, changed)) => {
                 ev(r.tracks, true, None, Some(r));
-                // Playlists aren't in the fingerprint, so a sync someone asked for always reloads.
+                // A sync someone asked for always reloads and updates sync folders.
                 if changed || !quiet {
                     let _ = app.emit("library-changed", ());
                     crate::update_sync_folders(&app);

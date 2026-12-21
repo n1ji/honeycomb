@@ -271,6 +271,15 @@ fn get_playlists(state: State<AppState>) -> CmdResult<Vec<Playlist>> {
     db::playlists(&state.conn()).map_err(err)
 }
 
+fn ensure_playlist_editable(conn: &Connection, id: i64) -> CmdResult<()> {
+    if let Some(p) = db::playlist(conn, id).map_err(err)? {
+        if p.readonly {
+            return Err(format!(r#""{}" is read-only on its server, so its songs can't be changed here."#, p.name));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn create_playlist(
     state: State<AppState>,
@@ -292,7 +301,7 @@ fn create_playlist(
         db::set_playlist_track_ids(&mut conn, id, &ids).map_err(err)?;
         mirror::queue_playlist(&conn, id).map_err(err)?;
     }
-    Ok(Playlist { id, name, kind: kind.into(), rules })
+    Ok(Playlist { id, name, kind: kind.into(), rules, readonly: false })
 }
 
 #[tauri::command]
@@ -304,6 +313,7 @@ fn update_playlist(
 ) -> CmdResult<()> {
     let rules_json = rules.as_ref().map(serde_json::to_string).transpose().map_err(err)?;
     let conn = state.conn();
+    ensure_playlist_editable(&conn, id)?;
     conn.execute(
         "UPDATE playlists SET name = ?2, rules = COALESCE(?3, rules) WHERE id = ?1",
         rusqlite::params![id, name, rules_json],
@@ -341,6 +351,7 @@ fn preview_smart(state: State<AppState>, rules: SmartRules) -> CmdResult<usize> 
 #[tauri::command]
 fn set_playlist_tracks(state: State<AppState>, id: i64, track_ids: Vec<i64>) -> CmdResult<()> {
     let mut conn = state.conn();
+    ensure_playlist_editable(&conn, id)?;
     db::set_playlist_track_ids(&mut conn, id, &track_ids).map_err(err)?;
     mirror::queue_playlist(&conn, id).map_err(err)
 }
@@ -348,6 +359,7 @@ fn set_playlist_tracks(state: State<AppState>, id: i64, track_ids: Vec<i64>) -> 
 #[tauri::command]
 fn add_to_playlist(state: State<AppState>, id: i64, track_ids: Vec<i64>) -> CmdResult<()> {
     let mut conn = state.conn();
+    ensure_playlist_editable(&conn, id)?;
     let mut ids = db::manual_playlist_track_ids(&conn, id).map_err(err)?;
     // Putting a track on a playlist adds it to the library.
     db::accept_tracks(&conn, &track_ids).map_err(err)?;
@@ -1003,4 +1015,32 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editable_playlist_check_refuses_readonly_only() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        mirror::migrate(&conn).unwrap();
+        conn.execute("INSERT INTO sources (id, name, url, username) VALUES (1, 'S', 'http://x', 'u')", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO playlists (id, name, kind, created) VALUES
+                (1, 'Local', 'manual', 0),
+                (2, 'Editable Remote', 'manual', 0),
+                (3, 'Smart Mix', 'manual', 0);
+             INSERT INTO remote_playlists (playlist_id, source_id, remote_id, readonly) VALUES
+                (2, 1, 'r2', 0),
+                (3, 1, 'r3', 1);",
+        )
+        .unwrap();
+
+        assert!(ensure_playlist_editable(&conn, 1).is_ok());
+        assert!(ensure_playlist_editable(&conn, 2).is_ok());
+        let msg = ensure_playlist_editable(&conn, 3).unwrap_err();
+        assert_eq!(msg, r#""Smart Mix" is read-only on its server, so its songs can't be changed here."#);
+    }
 }

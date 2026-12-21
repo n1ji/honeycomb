@@ -16,6 +16,7 @@ const PATHS = {
   volume: `<path d="M4 9.5v5a1 1 0 0 0 1 1h2.8l4.1 3.3a.7.7 0 0 0 1.1-.55V5.75a.7.7 0 0 0-1.1-.55L7.8 8.5H5a1 1 0 0 0-1 1z" fill="currentColor"/><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M16 9a4.2 4.2 0 0 1 0 6"/><path d="M18.6 6.4a8 8 0 0 1 0 11.2"/></g>`,
   volumeLow: `<path d="M4 9.5v5a1 1 0 0 0 1 1h2.8l4.1 3.3a.7.7 0 0 0 1.1-.55V5.75a.7.7 0 0 0-1.1-.55L7.8 8.5H5a1 1 0 0 0-1 1z" fill="currentColor"/><path d="M16 9a4.2 4.2 0 0 1 0 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`,
   mute: `<path d="M4 9.5v5a1 1 0 0 0 1 1h2.8l4.1 3.3a.7.7 0 0 0 1.1-.55V5.75a.7.7 0 0 0-1.1-.55L7.8 8.5H5a1 1 0 0 0-1 1z" fill="currentColor"/><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m16 9.5 5 5"/><path d="m21 9.5-5 5"/></g>`,
+  lock: `<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></g>`,
 } as const;
 
 export type IconName = keyof typeof PATHS;

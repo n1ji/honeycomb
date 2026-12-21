@@ -1,7 +1,8 @@
 import { artistOf, Filters, GroupFilter, store, View } from "../store";
 import { $, h } from "../util";
-import { addToPlaylist, clearInbox, importPlaylist, newPlaylist, openPlaylistMenu, openTrackMenu, run } from "./actions";
+import { addToPlaylist, canEdit, clearInbox, importPlaylist, newPlaylist, openPlaylistMenu, openTrackMenu, run } from "./actions";
 import { onSidebarItems, sidebarItems } from "../plugins";
+import { icon } from "./icons";
 import { openMenu } from "./menu";
 import { modeSwitch } from "./mode";
 import { openSettings } from "./settings";
@@ -181,11 +182,14 @@ export function mountSidebar() {
     listBlock.replaceChildren(
       ...pls.map((p) =>
         item(p.name, { kind: "playlist", id: p.id }, p.kind === "smart" ? "⚡" : "≡", (el) => {
+          if (p.readonly) {
+            el.append(h("span", { class: "nav-lock", title: "Read-only on the server", role: "img", "aria-label": "Read-only on the server" }, icon("lock")));
+          }
           el.addEventListener("contextmenu", (e) => {
             e.preventDefault();
             openPlaylistMenu(e.clientX, e.clientY, p);
           });
-          if (p.kind !== "manual") return;
+          if (!canEdit(p)) return;
           // Drop tracks from the list onto a playlist to add them.
           el.addEventListener("dragover", (e) => {
             if (e.dataTransfer?.types.includes(DRAG_TYPE)) {

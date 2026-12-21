@@ -2,7 +2,7 @@ import { api, artUrl, Playlist, Track } from "../api";
 import { pluginTrackMenuItems } from "../plugins";
 import { artistOf, collator, store } from "../store";
 import { $, fmtTime, fmtTotal, h, heart } from "../util";
-import { addToPlaylist, newPlaylist, offlineItems, run, setLoved, shuffled } from "./actions";
+import { addToPlaylist, canEdit, newPlaylist, offlineItems, run, setLoved, shuffled } from "./actions";
 import { promptText } from "./dialogs";
 import { saveSetting } from "./layout";
 import { Album, albumKey, albumTitle, Artist, artistName, library, splitArtists, Library } from "./listenlib";
@@ -236,7 +236,7 @@ export function mountListening() {
   /** Listening actions only; anything about managing the library is one click away in Advanced mode. */
   function openSongMenu(x: number, y: number, ids: number[], on: { album?: Album; artist?: string; wholeAlbum?: boolean; manage: () => Promise<unknown> }) {
     if (!ids.length) return;
-    const manual = store.playlists.filter((p) => p.kind === "manual");
+    const manual = store.playlists.filter(canEdit);
     const loved = ids.every((id) => store.tracks.get(id)?.loved);
     const remote = ids.filter((id) => store.remote.has(id));
     const items: MenuItem[] = [
@@ -366,6 +366,8 @@ export function mountListening() {
     await store.setView({ kind: "playlist", id: p.id });
   };
 
+  const playlistKindLabel = (p: Playlist) => (p.kind === "smart" ? "Smart playlist" : p.readonly ? "Read-only playlist" : "Playlist");
+
   function playlistsTab(): PageView {
     const list = query ? results().playlists : store.playlists;
     const create = h(
@@ -391,10 +393,11 @@ export function mountListening() {
       render: (i) => {
         const p = list[i];
         const art = cover(null, p.name);
+        const kindLabel = playlistKindLabel(p);
         const el = tile({
           art,
           title: p.name,
-          sub: p.kind === "smart" ? "Smart playlist" : "Playlist",
+          sub: kindLabel,
           open: () => show({ kind: "playlist", id: p.id }),
           play: () => run(async () => api.load(await idsOfPlaylist(p.id), 0)),
           menu: (e) => {
@@ -404,7 +407,7 @@ export function mountListening() {
         });
         void idsOfPlaylist(p.id).then((ids) => {
           if (!el.isConnected) return;
-          el.querySelector(".ln-tile-sub")!.textContent = `${p.kind === "smart" ? "Smart playlist" : "Playlist"} · ${plural(ids.length, "song")}`;
+          el.querySelector(".ln-tile-sub")!.textContent = `${kindLabel} · ${plural(ids.length, "song")}`;
           const withArt = ids.find((id) => store.tracks.get(id)?.hasArt);
           if (withArt === undefined) return;
           const img = cover(withArt, p.name, false).querySelector("img")!;
@@ -603,14 +606,21 @@ export function mountListening() {
       const head = hero({
         art: cover(withArt ?? null, p.name, false),
         title: p.name,
-        lines: [h("span", { class: "muted" }, [p.kind === "smart" ? "Smart playlist" : "Playlist", plural(ids.length, "song"), fmtTotal(total)].join(" · "))],
+        lines: [h("span", { class: "muted" }, [playlistKindLabel(p), plural(ids.length, "song"), fmtTotal(total)].join(" · "))],
         ids: () => ids,
         more: (e) => {
           e.preventDefault();
           openSongMenu(e.clientX, e.clientY, ids, { manage: managePlaylist(p) });
         },
       });
-      const grid = songList(ids, head, { empty: () => (p.kind === "smart" ? "No songs match this playlist's rules right now." : "This playlist is empty. Right-click a song or an album and choose Add to playlist.") });
+      const grid = songList(ids, head, {
+        empty: () =>
+          p.kind === "smart"
+            ? "No songs match this playlist's rules right now."
+            : p.readonly
+              ? "This playlist is empty. Its songs are managed on the server."
+              : "This playlist is empty. Right-click a song or an album and choose Add to playlist.",
+      });
       view.grid = grid;
       box.replaceChildren(grid.el);
       grid.restore(pendingTop);

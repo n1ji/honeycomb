@@ -56,7 +56,8 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS remote_playlists (
             playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
             source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-            remote_id TEXT NOT NULL
+            remote_id TEXT NOT NULL,
+            readonly INTEGER NOT NULL DEFAULT 0
         );
         -- Albums kept offline, so songs added to them later are kept too.
         CREATE TABLE IF NOT EXISTS remote_pins (
@@ -73,6 +74,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             at INTEGER NOT NULL
         );",
     )?;
+    if conn.prepare("SELECT readonly FROM remote_playlists LIMIT 0").is_err() {
+        conn.execute("ALTER TABLE remote_playlists ADD COLUMN readonly INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     Ok(())
 }
 
@@ -400,7 +404,11 @@ pub fn pull(client: &Client, progress: &dyn Fn(usize)) -> Result<Pulled> {
     songs.retain(|s| !s.is_video.unwrap_or(false) && !s.id.is_empty());
     let mut playlists = Vec::new();
     for p in client.playlists()? {
-        playlists.push(client.playlist(&p.id)?);
+        let mut full = client.playlist(&p.id)?;
+        if p.readonly.unwrap_or(false) {
+            full.readonly = Some(true);
+        }
+        playlists.push(full);
     }
     Ok(Pulled { songs, playlists })
 }
@@ -414,7 +422,7 @@ pub struct SyncReport {
     pub playlists: usize,
 }
 
-/// A hash of a server's songs as stored here, to tell whether a sync changed anything.
+/// A hash of a server's songs and linked playlists as stored here, to tell whether a sync changed anything.
 pub fn fingerprint(conn: &Connection, source: i64) -> Result<u64> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -425,6 +433,29 @@ pub fn fingerprint(conn: &Connection, source: i64) -> Result<u64> {
         for i in 0..cols {
             format!("{:?}", row.get_ref(i)?).hash(&mut h);
         }
+    }
+    "playlists".hash(&mut h);
+    let mut pls = conn.prepare(
+        "SELECT p.id, p.name, r.readonly
+         FROM playlists p
+         JOIN remote_playlists r ON r.playlist_id = p.id
+         WHERE r.source_id = ?1
+         ORDER BY p.id",
+    )?;
+    let mut tracks = conn.prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position")?;
+    let mut pl_rows = pls.query([source])?;
+    while let Some(row) = pl_rows.next()? {
+        let id: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        let readonly: bool = row.get(2)?;
+        (id, name, readonly).hash(&mut h);
+        let mut tids = tracks.query([id])?;
+        let mut count = 0usize;
+        while let Some(tr) = tids.next()? {
+            tr.get::<_, i64>(0)?.hash(&mut h);
+            count += 1;
+        }
+        count.hash(&mut h);
     }
     Ok(h.finish())
 }
@@ -579,8 +610,10 @@ fn apply_playlists(
     let mut seen = HashSet::new();
     for p in lists {
         seen.insert(p.id.clone());
+        let readonly = p.readonly.unwrap_or(false);
         let (local, existing) = match linked.get(&p.id) {
             Some(&id) => {
+                tx.execute("UPDATE remote_playlists SET readonly = ?2 WHERE playlist_id = ?1", params![id, readonly])?;
                 if waiting.contains_key(&("playlist".to_string(), id.to_string())) {
                     continue;
                 }
@@ -593,9 +626,10 @@ fn apply_playlists(
                     params![p.name, p.changed.as_deref().and_then(parse_time).unwrap_or_else(now_secs)],
                 )?;
                 let id = tx.last_insert_rowid();
-                tx.execute("INSERT INTO remote_playlists (playlist_id, source_id, remote_id) VALUES (?1, ?2, ?3)", params![
-                    id, source, p.id
-                ])?;
+                tx.execute(
+                    "INSERT INTO remote_playlists (playlist_id, source_id, remote_id, readonly) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, source, p.id, readonly],
+                )?;
                 (id, false)
             }
         };
@@ -1579,6 +1613,123 @@ mod tests {
         pl.playlists.clear();
         apply(&mut conn, 1, &pl).unwrap();
         assert!(db::playlist(&conn, local).unwrap().is_none());
+    }
+
+    #[test]
+    fn pull_tracks_readonly_for_new_and_linked_playlists() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let (url, _) = fake(Arc::new(|ep, q| match ep {
+            "search3" => (200, ok(r#""searchResult3":{"song":[{"id":"a","title":"One","album":"Al","artist":"Artist"}]}"#)),
+            "getPlaylists" => (
+                200,
+                ok(r#""playlists":{"playlist":[
+                    {"id":"p1","name":"FromList","readonly":true},
+                    {"id":"p2","name":"FromDetail"},
+                    {"id":"p3","name":"Editable","readonly":false}
+                ]}"#),
+            ),
+            "getPlaylist" => match q.get("id").and_then(|v| v.first()).map(String::as_str) {
+                Some("p1") => (200, ok(r#""playlist":{"id":"p1","name":"FromList","entry":[{"id":"a","title":"One"}]}"#)),
+                Some("p2") => (200, ok(r#""playlist":{"id":"p2","name":"FromDetail","readonly":true,"entry":[{"id":"a","title":"One"}]}"#)),
+                _ => (200, ok(r#""playlist":{"id":"p3","name":"Editable","readonly":false,"entry":[{"id":"a","title":"One"}]}"#)),
+            },
+            _ => (200, ok("")),
+        }));
+        let c = Client::new(&url, "u", Auth::Password("pw".into()));
+        let mut pl = pull(&c, &|_| {}).unwrap();
+        apply(&mut conn, 1, &pl).unwrap();
+        let ro = |conn: &Connection, name: &str| db::playlists(conn).unwrap().into_iter().find(|p| p.name == name).unwrap().readonly;
+        assert!(ro(&conn, "FromList"));
+        assert!(ro(&conn, "FromDetail"));
+        assert!(!ro(&conn, "Editable"));
+
+        // Linked playlists update readonly both ways, including clearing when false or missing.
+        pl.playlists[0].readonly = Some(false);
+        pl.playlists[1].readonly = None;
+        pl.playlists[2].readonly = Some(true);
+        apply(&mut conn, 1, &pl).unwrap();
+        assert!(!ro(&conn, "FromList"));
+        assert!(!ro(&conn, "FromDetail"));
+        assert!(ro(&conn, "Editable"));
+    }
+
+    #[test]
+    fn old_remote_playlists_table_gets_readonly_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sources (
+                id INTEGER PRIMARY KEY,
+                kind TEXT NOT NULL DEFAULT 'subsonic',
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                username TEXT NOT NULL,
+                auth TEXT NOT NULL DEFAULT 'password',
+                server TEXT NOT NULL DEFAULT '',
+                version TEXT NOT NULL DEFAULT '',
+                extensions TEXT NOT NULL DEFAULT '',
+                last_sync INTEGER,
+                error TEXT
+            );
+            CREATE TABLE remote_playlists (
+                playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+                source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL
+            );
+            INSERT INTO sources (id, name, url, username) VALUES (1, 'Test', 'http://x', 'u');
+            INSERT INTO playlists (id, name, kind, created) VALUES (1, 'Old', 'manual', 0);
+            INSERT INTO remote_playlists (playlist_id, source_id, remote_id) VALUES (1, 1, 'p1');",
+        )
+        .unwrap();
+        assert!(!db::playlist(&conn, 1).unwrap().unwrap().readonly);
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let ro: bool = conn.query_row("SELECT readonly FROM remote_playlists WHERE playlist_id = 1", [], |r| r.get(0)).unwrap();
+        assert!(!ro);
+        assert!(!db::playlist(&conn, 1).unwrap().unwrap().readonly);
+    }
+
+    #[test]
+    fn fingerprint_covers_playlists_and_ignores_rowids() {
+        let mut conn = library();
+        let mut pl = pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")]);
+        pl.playlists = vec![Playlist {
+            id: "p1".into(),
+            name: "Road".into(),
+            readonly: Some(false),
+            entry: vec![song("a", "One", "Al"), song("b", "Two", "Al")],
+            ..Default::default()
+        }];
+        apply(&mut conn, 1, &pl).unwrap();
+        let f1 = fingerprint(&conn, 1).unwrap();
+
+        apply(&mut conn, 1, &pl).unwrap();
+        assert_eq!(fingerprint(&conn, 1).unwrap(), f1);
+
+        pl.playlists[0].entry = vec![song("b", "Two", "Al"), song("a", "One", "Al")];
+        apply(&mut conn, 1, &pl).unwrap();
+        let f_order = fingerprint(&conn, 1).unwrap();
+        assert_ne!(f_order, f1);
+
+        pl.playlists[0].entry = vec![song("a", "One", "Al")];
+        apply(&mut conn, 1, &pl).unwrap();
+        let f_songs = fingerprint(&conn, 1).unwrap();
+        assert_ne!(f_songs, f_order);
+
+        pl.playlists[0].name = "Trip".into();
+        apply(&mut conn, 1, &pl).unwrap();
+        let f_name = fingerprint(&conn, 1).unwrap();
+        assert_ne!(f_name, f_songs);
+
+        pl.playlists[0].readonly = Some(true);
+        apply(&mut conn, 1, &pl).unwrap();
+        let f_ro = fingerprint(&conn, 1).unwrap();
+        assert_ne!(f_ro, f_name);
+
+        pl.playlists[0].readonly = Some(false);
+        apply(&mut conn, 1, &pl).unwrap();
+        assert_eq!(fingerprint(&conn, 1).unwrap(), f_name);
     }
 
     #[test]

@@ -60,7 +60,7 @@ export async function playPause() {
 export function openTrackMenu(x: number, y: number, group?: number[], pick?: SyncPick) {
   const ids = group ?? store.selectedIds();
   if (!ids.length) return;
-  const manual = store.playlists.filter((p) => p.kind === "manual");
+  const manual = store.playlists.filter(canEdit);
   const view = store.view;
   const pl = store.currentPlaylist;
   // Songs on a server have no file to edit or show, and whole-star ratings (C3).
@@ -116,7 +116,7 @@ export function openTrackMenu(x: number, y: number, group?: number[], pick?: Syn
   // Removing works on selected rows, so it's left out of group menus.
   if (!group && view.kind === "queue") {
     items.push(SEP, { label: "Remove from queue", action: () => removeSelected() });
-  } else if (!group && pl?.kind === "manual") {
+  } else if (!group && canEdit(pl)) {
     items.push(SEP, { label: "Remove from playlist", action: () => removeSelected() });
   }
   const pluginItems = pluginTrackMenuItems(ids);
@@ -225,7 +225,7 @@ export function removeSelected() {
     return;
   }
   const pl = store.currentPlaylist;
-  if (pl?.kind !== "manual") return;
+  if (!pl || !canEdit(pl)) return;
   const drop = new Set(rows);
   const ids = store.viewIds.filter((_, i) => !drop.has(i));
   run(async () => {
@@ -233,6 +233,10 @@ export function removeSelected() {
     store.viewIds = ids;
     store.recompute();
   });
+}
+
+export function canEdit(p: Playlist | undefined): boolean {
+  return p?.kind === "manual" && !p.readonly;
 }
 
 export async function addToPlaylist(p: Playlist, ids: number[]) {
@@ -267,16 +271,20 @@ export function openPlaylistMenu(x: number, y: number, p: Playlist) {
       action: () => run(async () => api.load(await api.playlistTrackIds(p.id), 0)),
     },
     SEP,
-    {
-      label: "Rename…",
-      action: () =>
-        run(async () => {
-          const name = await promptText("Rename playlist", "Name", p.name);
-          if (!name) return;
-          await api.updatePlaylist(p.id, name);
-          await store.loadPlaylists();
-        }),
-    },
+    ...(!p.readonly
+      ? [
+          {
+            label: "Rename…",
+            action: () =>
+              run(async () => {
+                const name = await promptText("Rename playlist", "Name", p.name);
+                if (!name) return;
+                await api.updatePlaylist(p.id, name);
+                await store.loadPlaylists();
+              }),
+          },
+        ]
+      : []),
     ...(p.kind === "smart" ? [{ label: "Edit rules…", action: () => openSmartEditor(p) }] : []),
     {
       label: "Export as M3U…",

@@ -321,7 +321,12 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 // ---------- playlists ----------
 
 pub fn playlists(conn: &Connection) -> Result<Vec<Playlist>> {
-    let mut stmt = conn.prepare("SELECT id, name, kind, rules FROM playlists ORDER BY name COLLATE NOCASE")?;
+    let with_remote = "SELECT p.id, p.name, p.kind, p.rules, COALESCE(r.readonly, 0)
+                       FROM playlists p
+                       LEFT JOIN remote_playlists r ON r.playlist_id = p.id
+                       ORDER BY p.name COLLATE NOCASE";
+    let plain = "SELECT id, name, kind, rules, 0 FROM playlists ORDER BY name COLLATE NOCASE";
+    let mut stmt = conn.prepare(with_remote).or_else(|_| conn.prepare(plain))?;
     let rows = stmt.query_map([], |r| {
         let rules: Option<String> = r.get(3)?;
         Ok(Playlist {
@@ -329,6 +334,7 @@ pub fn playlists(conn: &Connection) -> Result<Vec<Playlist>> {
             name: r.get(1)?,
             kind: r.get(2)?,
             rules: rules.and_then(|s| serde_json::from_str::<SmartRules>(&s).ok()),
+            readonly: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

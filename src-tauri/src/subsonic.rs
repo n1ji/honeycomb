@@ -75,6 +75,7 @@ pub struct Playlist {
     pub owner: Option<String>,
     pub song_count: u32,
     pub changed: Option<String>,
+    pub readonly: Option<bool>,
     pub entry: Vec<Song>,
 }
 

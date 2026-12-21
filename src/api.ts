@@ -98,6 +98,7 @@ export interface Playlist {
   name: string;
   kind: "manual" | "smart";
   rules: SmartRules | null;
+  readonly: boolean;
 }
 
 export type Repeat = "off" | "all" | "one";
