@@ -118,12 +118,15 @@ pub fn client(conn: &Connection, id: i64) -> Result<Client> {
     if let Some(c) = CTX.get().and_then(|x| x.clients.lock().ok()?.get(&id).cloned()) {
         return Ok(c);
     }
-    let (url, user, auth): (String, String, String) = conn
-        .query_row("SELECT url, username, auth FROM sources WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    let (url, user, auth, extensions): (String, String, String, String) = conn
+        .query_row("SELECT url, username, auth, extensions FROM sources WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?
         .ok_or_else(|| anyhow!("no such server"))?;
     let secret = secrets::get(conn, &secret_key(id)).ok_or_else(|| anyhow!("The password for {url} isn't in the keychain any more"))?;
     let mut c = Client::new(&url, &user, if auth == "apikey" { Auth::ApiKey(secret) } else { Auth::Password(secret) });
+    c.form_post = extensions.split(',').any(|e| e.trim() == "formPost");
     if let Some(x) = CTX.get() {
         if let Ok(p12) = fs::read(x.data_dir.join("certs").join(format!("{id}.p12"))) {
             let pw = secrets::get(conn, &cert_key(id)).unwrap_or_default();
@@ -576,13 +579,13 @@ fn apply_playlists(
     let mut seen = HashSet::new();
     for p in lists {
         seen.insert(p.id.clone());
-        let local = match linked.get(&p.id) {
+        let (local, existing) = match linked.get(&p.id) {
             Some(&id) => {
                 if waiting.contains_key(&("playlist".to_string(), id.to_string())) {
                     continue;
                 }
                 tx.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id, p.name])?;
-                id
+                (id, true)
             }
             None => {
                 tx.execute(
@@ -593,12 +596,29 @@ fn apply_playlists(
                 tx.execute("INSERT INTO remote_playlists (playlist_id, source_id, remote_id) VALUES (?1, ?2, ?3)", params![
                     id, source, p.id
                 ])?;
-                id
+                (id, false)
             }
+        };
+        let server: Vec<i64> = p.entry.iter().filter_map(|s| ids.get(&s.id).copied()).collect();
+        let merged = if existing {
+            let old: Vec<(i64, bool)> = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT p.track_id, r.track_id IS NOT NULL
+                     FROM playlist_tracks p
+                     LEFT JOIN remote_tracks r ON r.track_id = p.track_id AND r.source_id = ?2
+                     WHERE p.playlist_id = ?1
+                     ORDER BY p.position",
+                )?;
+                let rows = stmt.query_map(params![local, source], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            merge_playlist(&old, &server)
+        } else {
+            server
         };
         tx.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", [local])?;
         let mut ins = tx.prepare_cached("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?1, ?2, ?3)")?;
-        for (pos, tid) in p.entry.iter().filter_map(|s| ids.get(&s.id)).enumerate() {
+        for (pos, tid) in merged.iter().enumerate() {
             ins.execute(params![local, tid, pos as i64])?;
         }
     }
@@ -608,6 +628,46 @@ fn apply_playlists(
         }
     }
     Ok(seen.len())
+}
+
+/// Merge a server's playlist with entries from `old` that aren't from this source.
+/// Each item in `old` is `(track_id, from_this_source)`.
+fn merge_playlist(old: &[(i64, bool)], server: &[i64]) -> Vec<i64> {
+    if !old.iter().any(|&(_, ours)| !ours) {
+        return server.to_vec();
+    }
+    let mut seen: HashMap<i64, usize> = HashMap::new();
+    let mut pos: HashMap<(i64, usize), usize> = HashMap::new();
+    for (i, &tid) in server.iter().enumerate() {
+        let n = seen.entry(tid).or_insert(0);
+        pos.insert((tid, *n), i);
+        *n += 1;
+    }
+    seen.clear();
+    let mut start: Vec<i64> = Vec::new();
+    let mut after: Vec<Vec<i64>> = vec![Vec::new(); server.len()];
+    let mut anchor: Option<usize> = None;
+    for &(tid, ours) in old {
+        if ours {
+            let n = seen.entry(tid).or_insert(0);
+            if let Some(&i) = pos.get(&(tid, *n)) {
+                anchor = Some(i);
+            }
+            *n += 1;
+        } else {
+            match anchor {
+                Some(i) => after[i].push(tid),
+                None => start.push(tid),
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(server.len() + start.len() + after.iter().map(Vec::len).sum::<usize>());
+    out.extend(start);
+    for (&tid, kept) in server.iter().zip(after) {
+        out.push(tid);
+        out.extend(kept);
+    }
+    out
 }
 
 pub fn states(conn: &Connection) -> Result<(Vec<i64>, Vec<String>)> {
@@ -740,9 +800,15 @@ struct Waiting {
     value: i64,
 }
 
+#[derive(Debug, Default)]
+pub struct Flushed {
+    pub sent: usize,
+    pub refused: Vec<String>,
+}
+
 /// Send what's waiting, oldest first. A change the server refuses is dropped;
 /// one that couldn't be sent stops that server's queue until next time.
-pub fn flush(conn: &Connection) -> Result<usize> {
+pub fn flush(conn: &Connection) -> Result<Flushed> {
     // The worker and syncs both flush; two at once would send each change twice.
     static FLUSHING: Mutex<()> = Mutex::new(());
     let _one = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
@@ -751,7 +817,7 @@ pub fn flush(conn: &Connection) -> Result<usize> {
         let rows = stmt.query_map([], |r| Ok(Waiting { id: r.get(0)?, source: r.get(1)?, kind: r.get(2)?, target: r.get(3)?, value: r.get(4)? }))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let mut sent = 0;
+    let mut out = Flushed::default();
     let mut stopped: HashSet<i64> = HashSet::new();
     for w in rows {
         if stopped.contains(&w.source) {
@@ -762,11 +828,13 @@ pub fn flush(conn: &Connection) -> Result<usize> {
             Ok(()) => {
                 conn.execute("DELETE FROM remote_outbox WHERE id = ?1", [w.id])?;
                 set_error(conn, w.source, None)?;
-                sent += 1;
+                out.sent += 1;
             }
             Err(e) if e.to_string().starts_with("The server refused") => {
-                eprintln!("mirror: dropping {} {}: {e}", w.kind, w.target);
+                let msg = e.to_string();
+                eprintln!("mirror: dropping {} {}: {msg}", w.kind, w.target);
                 conn.execute("DELETE FROM remote_outbox WHERE id = ?1", [w.id])?;
+                out.refused.push(refused_message(conn, &w, &msg));
             }
             Err(e) => {
                 set_error(conn, w.source, Some(&e.to_string()))?;
@@ -774,7 +842,61 @@ pub fn flush(conn: &Connection) -> Result<usize> {
             }
         }
     }
-    Ok(sent)
+    Ok(out)
+}
+
+fn refused_reason(msg: &str) -> &str {
+    let body = msg.strip_prefix("The server refused ").unwrap_or(msg);
+    let reason = body.split_once(": ").map_or(body, |(_, r)| r);
+    reason.trim().trim_end_matches('.')
+}
+
+fn refused_message(conn: &Connection, w: &Waiting, err: &str) -> String {
+    let reason = refused_reason(err);
+    match w.kind.as_str() {
+        "playlist" => {
+            let name: Option<String> = w
+                .target
+                .parse::<i64>()
+                .ok()
+                .and_then(|id| {
+                    conn.query_row("SELECT name FROM playlists WHERE id = ?1", [id], |r| r.get::<_, String>(0))
+                        .optional()
+                        .ok()
+                        .flatten()
+                })
+                .filter(|s| !s.is_empty());
+            match name {
+                Some(name) => format!(
+                    r#"The server refused the change to the playlist "{name}": {reason}. It goes back to the server's version at the next sync."#
+                ),
+                None => format!(
+                    "The server refused the change to a playlist: {reason}. It goes back to the server's version at the next sync."
+                ),
+            }
+        }
+        "playlist-delete" => {
+            format!("The server refused to delete a playlist: {reason}. It comes back at the next sync.")
+        }
+        "love" | "rating" | "play" => {
+            let title: Option<String> = conn
+                .query_row(
+                    "SELECT t.title FROM remote_tracks r JOIN tracks t ON t.id = r.track_id
+                     WHERE r.source_id = ?1 AND r.remote_id = ?2",
+                    params![w.source, w.target],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty());
+            match title {
+                Some(title) => format!(r#"The server refused a change to "{title}": {reason}."#),
+                None => format!("The server refused a change to a song: {reason}."),
+            }
+        }
+        _ => format!("The server refused a change: {reason}."),
+    }
 }
 
 fn send(conn: &Connection, c: &crate::subsonic::Client, w: &Waiting) -> Result<()> {
@@ -798,12 +920,15 @@ fn send(conn: &Connection, c: &crate::subsonic::Client, w: &Waiting) -> Result<(
             };
             let linked: Option<String> =
                 conn.query_row("SELECT remote_id FROM remote_playlists WHERE playlist_id = ?1", [local], |r| r.get(0)).optional()?;
-            let rid = c.save_playlist(linked.as_deref(), &name, &songs)?;
-            if linked.is_none() {
-                conn.execute("INSERT OR REPLACE INTO remote_playlists (playlist_id, source_id, remote_id) VALUES (?1, ?2, ?3)", params![
-                    local, w.source, rid
-                ])?;
-            }
+            c.save_playlist(linked.as_deref(), &name, &songs, |rid| {
+                if linked.is_none() {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO remote_playlists (playlist_id, source_id, remote_id) VALUES (?1, ?2, ?3)",
+                        params![local, w.source, rid],
+                    )?;
+                }
+                Ok(())
+            })?;
             Ok(())
         }
         k => bail!("The server refused an unknown change ({k})"),
@@ -1233,7 +1358,7 @@ pub fn local_file(conn: &Connection, track: &Track) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subsonic::tests::{fake, ok};
+    use crate::subsonic::tests::{fake, fake_requests, ok};
     use std::sync::Arc;
 
     /// Tests that talk to a fake server share the cached client for source 1.
@@ -1418,13 +1543,17 @@ mod tests {
         conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Mix', 'manual', 0)", []).unwrap();
         db::set_playlist_track_ids(&mut conn, 5, &[b, a]).unwrap();
         queue_playlist(&conn, 5).unwrap();
-        assert_eq!(flush(&conn).unwrap(), 0);
+        let f = flush(&conn).unwrap();
+        assert_eq!(f.sent, 0);
+        assert!(f.refused.is_empty());
         assert_eq!(log.lock().unwrap().len(), 1, "a failure stops that server's queue");
         let err: Option<String> = conn.query_row("SELECT error FROM sources WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert!(err.unwrap().contains("503"));
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         log.lock().unwrap().clear();
-        assert_eq!(flush(&conn).unwrap(), 4);
+        let f = flush(&conn).unwrap();
+        assert_eq!(f.sent, 4);
+        assert!(f.refused.is_empty());
         let log = log.lock().unwrap();
         let eps: Vec<&str> = log.iter().map(|(e, _)| e.as_str()).collect();
         assert_eq!(eps, ["scrobble", "unstar", "setRating", "createPlaylist"]);
@@ -1450,6 +1579,195 @@ mod tests {
         pl.playlists.clear();
         apply(&mut conn, 1, &pl).unwrap();
         assert!(db::playlist(&conn, local).unwrap().is_none());
+    }
+
+    #[test]
+    fn merge_playlist_keeps_local_songs_in_place() {
+        // Ids below 100 are from this server; 100+ are local or from another server.
+        let mark = |ids: &[i64]| ids.iter().map(|&id| (id, id < 100)).collect::<Vec<_>>();
+        let check = |prev: &[i64], srv: &[i64], want: &[i64]| {
+            let first = merge_playlist(&mark(prev), srv);
+            assert_eq!(first, want, "prev={prev:?} srv={srv:?}");
+            let second = merge_playlist(&mark(&first), srv);
+            assert_eq!(second, first, "not idempotent: prev={prev:?} srv={srv:?}");
+        };
+        // Middle, start, end, and several kept entries in a row.
+        check(&[1, 100, 2], &[1, 2], &[1, 100, 2]);
+        check(&[100, 101, 1, 2], &[1, 2], &[100, 101, 1, 2]);
+        check(&[100, 101, 1], &[3, 1], &[100, 101, 3, 1]);
+        check(&[1, 2, 100, 101], &[1, 2], &[1, 2, 100, 101]);
+        // Neighbour removed by the server.
+        check(&[1, 2, 100, 3], &[1, 3], &[1, 100, 3]);
+        check(&[1, 100, 2], &[2], &[100, 2]);
+        check(&[1, 100, 2, 101], &[1], &[1, 100, 101]);
+        check(&[1, 100], &[], &[100]);
+        // Duplicates (both server songs and kept songs) matched by occurrence.
+        check(&[1, 100, 1, 101], &[1, 1], &[1, 100, 1, 101]);
+        check(&[1, 100, 1, 101], &[1], &[1, 100, 101]);
+        check(&[1, 100, 100, 2], &[1, 2], &[1, 100, 100, 2]);
+        check(&[1, 100, 2, 1, 101], &[1, 1, 2], &[1, 100, 1, 101, 2]);
+    }
+
+    #[test]
+    fn linked_playlists_keep_local_songs_on_pull() {
+        let mut conn = library();
+        let p = Playlist {
+            id: "p1".into(),
+            name: "Road".into(),
+            entry: vec![song("a", "One", "Al"), song("b", "Two", "Al"), song("c", "Three", "Al")],
+            ..Default::default()
+        };
+        let mut pl = pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al"), song("c", "Three", "Al")]);
+        pl.playlists = vec![p];
+        apply(&mut conn, 1, &pl).unwrap();
+        let local_pl: i64 = conn.query_row("SELECT playlist_id FROM remote_playlists WHERE remote_id = 'p1'", [], |r| r.get(0)).unwrap();
+        let (a, b, c) = (track(&conn, "a").unwrap().id, track(&conn, "b").unwrap().id, track(&conn, "c").unwrap().id);
+        let local_song = db::upsert_track(&conn, &Track { path: "/music/mine.flac".into(), title: "Mine".into(), ..Default::default() }).unwrap();
+        db::set_playlist_track_ids(&mut conn, local_pl, &[a, local_song, b, c]).unwrap();
+
+        // The server removes song "b"; the local song stays right after "a".
+        pl.playlists[0].entry = vec![song("a", "One", "Al"), song("c", "Three", "Al")];
+        apply(&mut conn, 1, &pl).unwrap();
+        assert_eq!(db::manual_playlist_track_ids(&conn, local_pl).unwrap(), [a, local_song, c]);
+        let positions: Vec<i64> = conn
+            .prepare("SELECT position FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position")
+            .unwrap()
+            .query_map([local_pl], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(positions, [0, 1, 2]);
+
+        // Applying the same pull again keeps the exact same list.
+        apply(&mut conn, 1, &pl).unwrap();
+        assert_eq!(db::manual_playlist_track_ids(&conn, local_pl).unwrap(), [a, local_song, c]);
+    }
+
+    #[test]
+    fn refused_changes_are_reported_and_dont_block_the_rest() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let (url, log) = fake(Arc::new(|ep, _| match ep {
+            "createPlaylist" => (200, r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Not allowed."}}}"#.into()),
+            "deletePlaylist" => (200, r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Read only."}}}"#.into()),
+            "setRating" => (200, r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Missing"}}}"#.into()),
+            _ => (200, ok("")),
+        }));
+        conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")])).unwrap();
+        let a = track(&conn, "a").unwrap().id;
+        conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Shared', 'manual', 0)", []).unwrap();
+        db::set_playlist_track_ids(&mut conn, 5, &[a]).unwrap();
+        queue_playlist(&conn, 5).unwrap();
+        queue(&conn, 1, "playlist-delete", "pl-old", 0, false).unwrap();
+        queue(&conn, 1, "rating", "a", 5, false).unwrap();
+        queue(&conn, 1, "rating", "gone", 5, false).unwrap();
+        queue_love(&conn, &[a], true).unwrap();
+
+        let f = flush(&conn).unwrap();
+        assert_eq!(f.sent, 1);
+        assert_eq!(
+            f.refused,
+            [
+                r#"The server refused the change to the playlist "Shared": Not allowed. It goes back to the server's version at the next sync."#,
+                "The server refused to delete a playlist: Read only. It comes back at the next sync.",
+                r#"The server refused a change to "One": Missing."#,
+                "The server refused a change to a song: Missing.",
+            ]
+        );
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM remote_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        let log = log.lock().unwrap();
+        let eps: Vec<&str> = log.iter().map(|(e, _)| e.as_str()).collect();
+        assert_eq!(eps, ["createPlaylist", "deletePlaylist", "setRating", "setRating", "star"]);
+    }
+
+    #[test]
+    fn form_post_extension_is_matched_exactly_and_used_by_flush() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let (url, log) = fake_requests(Arc::new(|_, _| (200, ok(r#""playlist":{"id":"pl-9","name":"Big"}"#))));
+        conn.execute("UPDATE sources SET url = ?1, extensions = 'formPost2,myformPost' WHERE id = 1", [&url]).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        assert!(!client(&conn, 1).unwrap().form_post);
+
+        conn.execute("UPDATE sources SET extensions = 'songLyrics,formPost,apiKeyAuthentication' WHERE id = 1", []).unwrap();
+        forget_client(1);
+        assert!(client(&conn, 1).unwrap().form_post);
+
+        let rids: Vec<String> = (0..250).map(|i| format!("s{i}")).collect();
+        apply(&mut conn, 1, &pulled(rids.iter().map(|id| song(id, id, "Al")).collect())).unwrap();
+        let tids: Vec<i64> = rids.iter().map(|id| track(&conn, id).unwrap().id).collect();
+        conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Big', 'manual', 0)", []).unwrap();
+        db::set_playlist_track_ids(&mut conn, 5, &tids).unwrap();
+        queue_playlist(&conn, 5).unwrap();
+
+        let f = flush(&conn).unwrap();
+        assert_eq!(f.sent, 1);
+        assert!(f.refused.is_empty());
+        let log = log.lock().unwrap();
+        let sent = log.last().unwrap();
+        assert_eq!((sent.method.as_str(), sent.endpoint.as_str(), &sent.query), ("POST", "createPlaylist", &None));
+        assert_eq!(sent.params["songId"], rids);
+    }
+
+    #[test]
+    fn chunked_playlist_retry_reuses_created_id() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let fail_update = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let f2 = fail_update.clone();
+        let (url, log) = fake_requests(Arc::new(move |ep, _| match ep {
+            "createPlaylist" => (200, ok(r#""playlist":{"id":"pl-42","name":"Huge"}"#)),
+            "updatePlaylist" if f2.load(std::sync::atomic::Ordering::SeqCst) => (503, String::new()),
+            _ => (200, ok("")),
+        }));
+        conn.execute("UPDATE sources SET url = ?1, extensions = '' WHERE id = 1", [&url]).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+
+        let rids: Vec<String> = (0..450).map(|i| format!("s{i}")).collect();
+        apply(&mut conn, 1, &pulled(rids.iter().map(|id| song(id, id, "Al")).collect())).unwrap();
+        let tids: Vec<i64> = rids.iter().map(|id| track(&conn, id).unwrap().id).collect();
+        conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Huge', 'manual', 0)", []).unwrap();
+        db::set_playlist_track_ids(&mut conn, 5, &tids).unwrap();
+        queue_playlist(&conn, 5).unwrap();
+
+        let f = flush(&conn).unwrap();
+        assert_eq!(f.sent, 0);
+        assert!(f.refused.is_empty());
+        let rid: String = conn.query_row("SELECT remote_id FROM remote_playlists WHERE playlist_id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(rid, "pl-42", "the new playlist id is saved before the rest is sent");
+        {
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), 2);
+            assert_eq!((log[0].endpoint.as_str(), log[0].params["name"][0].as_str()), ("createPlaylist", "Huge"));
+            assert_eq!(log[0].params["songId"].as_slice(), &rids[..200]);
+            assert_eq!((log[1].endpoint.as_str(), log[1].params["playlistId"][0].as_str()), ("updatePlaylist", "pl-42"));
+            assert_eq!(log[1].params["songIdToAdd"].as_slice(), &rids[200..400]);
+        }
+
+        fail_update.store(false, std::sync::atomic::Ordering::SeqCst);
+        log.lock().unwrap().clear();
+        let f = flush(&conn).unwrap();
+        assert_eq!(f.sent, 1);
+        assert!(f.refused.is_empty());
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 4);
+        assert_eq!(log[0].endpoint, "createPlaylist");
+        assert_eq!(log[0].params["playlistId"], ["pl-42"]);
+        assert!(!log[0].params.contains_key("name"), "retry updates the existing playlist instead of making a second one");
+        assert_eq!(log[0].params["songId"].as_slice(), &rids[..200]);
+        assert_eq!((log[1].endpoint.as_str(), log[1].params["playlistId"][0].as_str()), ("updatePlaylist", "pl-42"));
+        assert_eq!(log[1].params["songIdToAdd"].as_slice(), &rids[200..400]);
+        assert_eq!((log[2].endpoint.as_str(), log[2].params["playlistId"][0].as_str()), ("updatePlaylist", "pl-42"));
+        assert_eq!(log[2].params["songIdToAdd"].as_slice(), &rids[400..]);
+        assert_eq!((log[3].endpoint.as_str(), log[3].params["playlistId"][0].as_str(), log[3].params["name"][0].as_str()), ("updatePlaylist", "pl-42", "Huge"));
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM remote_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]
@@ -1570,7 +1888,7 @@ mod tests {
         let pl = conn.last_insert_rowid();
         db::set_playlist_track_ids(&mut conn, pl, &[northern[1], m1.id]).unwrap();
         queue_playlist(&conn, pl).unwrap();
-        assert_eq!(flush(&conn).unwrap(), 4);
+        assert_eq!(flush(&conn).unwrap().sent, 4);
         let s = song_of(&conn, &client, m1.id);
         assert_eq!(s.play_count.unwrap_or(0), before + 1, "the play reached the server");
         assert!(s.starred.is_some(), "the star reached the server");

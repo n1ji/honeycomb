@@ -11,6 +11,7 @@ const API_VERSION: &str = "1.16.1";
 const CLIENT: &str = "Honeycomb";
 /// A page of 500 songs with every OpenSubsonic field is around 1 MB.
 const MAX_ANSWER: u64 = 32 * 1024 * 1024;
+const PLAYLIST_CHUNK: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Auth {
@@ -23,6 +24,7 @@ pub struct Client {
     pub base: String,
     pub user: String,
     pub auth: Auth,
+    pub form_post: bool,
     agent: ureq::Agent,
 }
 
@@ -90,7 +92,7 @@ impl Client {
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(60))
             .build();
-        Client { base: normalize_url(base), user: user.to_string(), auth, agent }
+        Client { base: normalize_url(base), user: user.to_string(), auth, form_post: false, agent }
     }
 
     /// Present a client certificate from a .p12 file on every request, for
@@ -126,33 +128,46 @@ impl Client {
         for (k, v) in params {
             r = r.query(k, v);
         }
-        let resp = match r.call() {
+        finish(endpoint, r.call())
+    }
+
+    fn call_post(&self, endpoint: &str, params: &[(&str, &str)]) -> Result<Value> {
+        let creds = match &self.auth {
+            Auth::Password(pw) => {
+                let s = salt();
+                let t = token(pw, &s);
+                Some((t, s))
+            }
+            Auth::ApiKey(_) => None,
+        };
+        let mut form: Vec<(&str, &str)> = Vec::with_capacity(6 + params.len());
+        form.extend([("v", API_VERSION), ("c", CLIENT), ("f", "json")]);
+        match (&self.auth, &creds) {
+            (Auth::ApiKey(key), _) => form.push(("apiKey", key)),
+            (_, Some((t, s))) => form.extend([("u", self.user.as_str()), ("t", t.as_str()), ("s", s.as_str())]),
+            _ => unreachable!(),
+        }
+        form.extend_from_slice(params);
+        let resp = self.agent.post(&format!("{}/rest/{endpoint}", self.final_base()?)).send_form(&form);
+        finish(endpoint, resp)
+    }
+
+    /// Where the server really answers: a redirect (http to https, say) would drop a form's body.
+    fn final_base(&self) -> Result<String> {
+        let resp = match self.request("ping").call() {
             Ok(resp) => resp,
             Err(e) => bail!(describe(&e)),
         };
-        if resp.get_url().contains("cloudflareaccess.com") || resp.content_type().starts_with("text/html") {
-            bail!("The server answered with a sign-in page instead of music. If it's behind Cloudflare Access or another login, add its client certificate (.p12).");
-        }
-        let body: Value = crate::net::read_json(resp, MAX_ANSWER).with_context(|| format!("{endpoint}: not a Subsonic answer"))?;
-        let inner = body.get("subsonic-response").cloned().ok_or_else(|| anyhow!("{endpoint}: not a Subsonic answer"))?;
-        if inner.get("status").and_then(Value::as_str) != Some("ok") {
-            let e = inner.get("error");
-            let code = e.and_then(|e| e.get("code")).and_then(Value::as_i64).unwrap_or(0);
-            let msg = e.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("unknown error");
-            bail!(match code {
-                40 | 41 | 44 => "The server didn't accept the username or password".to_string(),
-                _ => format!("The server refused {endpoint}: {msg}"),
-            });
-        }
-        Ok(inner)
+        let url = resp.get_url();
+        Ok(url.split_once("/rest/ping").map_or(self.base.as_str(), |(base, _)| base).to_string())
     }
 
     fn get<T: DeserializeOwned + Default>(&self, endpoint: &str, params: &[(&str, &str)], key: &str) -> Result<T> {
-        let inner = self.call(endpoint, params)?;
-        match inner.get(key) {
-            Some(v) => serde_json::from_value(v.clone()).with_context(|| format!("{endpoint}: unexpected {key}")),
-            None => Ok(T::default()),
-        }
+        extract(endpoint, self.call(endpoint, params)?, key)
+    }
+
+    fn post<T: DeserializeOwned + Default>(&self, endpoint: &str, params: &[(&str, &str)], key: &str) -> Result<T> {
+        extract(endpoint, self.call_post(endpoint, params)?, key)
     }
 
     pub fn ping(&self) -> Result<ServerInfo> {
@@ -212,28 +227,53 @@ impl Client {
         self.get("getPlaylist", &[("id", id)], "playlist")
     }
 
-    pub fn save_playlist(&self, id: Option<&str>, name: &str, songs: &[String]) -> Result<String> {
+    pub fn save_playlist(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        songs: &[String],
+        on_id: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<String> {
+        let as_form = self.form_post && songs.len() > PLAYLIST_CHUNK;
+        let (head, rest) = if as_form || songs.len() <= PLAYLIST_CHUNK {
+            (songs, &[][..])
+        } else {
+            songs.split_at(PLAYLIST_CHUNK)
+        };
         let mut params: Vec<(&str, &str)> = match id {
             Some(id) => vec![("playlistId", id)],
             None => vec![("name", name)],
         };
-        params.extend(songs.iter().map(|s| ("songId", s.as_str())));
-        let p: Playlist = self.get("createPlaylist", &params, "playlist")?;
-        if let Some(id) = id {
+        params.extend(head.iter().map(|s| ("songId", s.as_str())));
+        let p: Playlist = if as_form {
+            self.post("createPlaylist", &params, "playlist")?
+        } else {
+            self.get("createPlaylist", &params, "playlist")?
+        };
+        let rid = match id {
+            Some(id) => id.to_string(),
+            None if !p.id.is_empty() => p.id,
+            // Subsonic 1.14 and older answer with nothing: find it by name.
+            None => self
+                .playlists()?
+                .into_iter()
+                .filter(|p| p.name == name)
+                .max_by(|a, b| a.changed.cmp(&b.changed))
+                .map(|p| p.id)
+                .ok_or_else(|| anyhow!("The server didn't say which playlist it made"))?,
+        };
+        on_id(&rid)?;
+        for chunk in rest.chunks(PLAYLIST_CHUNK) {
+            let mut params = Vec::with_capacity(1 + chunk.len());
+            params.push(("playlistId", rid.as_str()));
+            params.extend(chunk.iter().map(|s| ("songIdToAdd", s.as_str())));
+            self.call("updatePlaylist", &params)?;
+        }
+        if id.is_some() {
             // createPlaylist with an id keeps the old name.
-            self.call("updatePlaylist", &[("playlistId", id), ("name", name)])?;
-            return Ok(id.to_string());
+            self.call("updatePlaylist", &[("playlistId", rid.as_str()), ("name", name)])?;
         }
-        if !p.id.is_empty() {
-            return Ok(p.id);
-        }
-        // Subsonic 1.14 and older answer with nothing: find it by name.
-        self.playlists()?
-            .into_iter()
-            .filter(|p| p.name == name)
-            .max_by(|a, b| a.changed.cmp(&b.changed))
-            .map(|p| p.id)
-            .ok_or_else(|| anyhow!("The server didn't say which playlist it made"))
+        Ok(rid)
     }
 
     pub fn delete_playlist(&self, id: &str) -> Result<()> {
@@ -272,6 +312,35 @@ impl Client {
 
     pub fn cover(&self, id: &str, size: u32) -> ureq::Request {
         self.request("getCoverArt").query("id", id).query("size", &size.to_string())
+    }
+}
+
+fn finish(endpoint: &str, resp: std::result::Result<ureq::Response, ureq::Error>) -> Result<Value> {
+    let resp = match resp {
+        Ok(resp) => resp,
+        Err(e) => bail!(describe(&e)),
+    };
+    if resp.get_url().contains("cloudflareaccess.com") || resp.content_type().starts_with("text/html") {
+        bail!("The server answered with a sign-in page instead of music. If it's behind Cloudflare Access or another login, add its client certificate (.p12).");
+    }
+    let body: Value = crate::net::read_json(resp, MAX_ANSWER).with_context(|| format!("{endpoint}: not a Subsonic answer"))?;
+    let inner = body.get("subsonic-response").cloned().ok_or_else(|| anyhow!("{endpoint}: not a Subsonic answer"))?;
+    if inner.get("status").and_then(Value::as_str) != Some("ok") {
+        let e = inner.get("error");
+        let code = e.and_then(|e| e.get("code")).and_then(Value::as_i64).unwrap_or(0);
+        let msg = e.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("unknown error");
+        bail!(match code {
+            40 | 41 | 44 => "The server didn't accept the username or password".to_string(),
+            _ => format!("The server refused {endpoint}: {msg}"),
+        });
+    }
+    Ok(inner)
+}
+
+fn extract<T: DeserializeOwned + Default>(endpoint: &str, inner: Value, key: &str) -> Result<T> {
+    match inner.get(key) {
+        Some(v) => serde_json::from_value(v.clone()).with_context(|| format!("{endpoint}: unexpected {key}")),
+        None => Ok(T::default()),
     }
 }
 
@@ -359,41 +428,92 @@ pub fn parse_time(s: &str) -> Option<i64> {
 pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
     pub type Handler = Arc<dyn Fn(&str, &HashMap<String, Vec<String>>) -> (u16, String) + Send + Sync>;
 
+    pub struct Req {
+        pub method: String,
+        pub endpoint: String,
+        pub query: Option<String>,
+        pub content_type: String,
+        pub params: HashMap<String, Vec<String>>,
+    }
+
     pub fn fake(handler: Handler) -> (String, Arc<Mutex<Vec<(String, HashMap<String, Vec<String>>)>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let log = Arc::new(Mutex::new(Vec::new()));
         let log2 = log.clone();
+        let url = serve(handler, move |req| {
+            log2.lock().unwrap().push((req.endpoint, req.params));
+        });
+        (url, log)
+    }
+
+    pub fn fake_requests(handler: Handler) -> (String, Arc<Mutex<Vec<Req>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let log2 = log.clone();
+        let url = serve(handler, move |req| {
+            log2.lock().unwrap().push(req);
+        });
+        (url, log)
+    }
+
+    fn serve(handler: Handler, record: impl Fn(Req) + Send + 'static) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut s) = stream else { continue };
                 let mut line = String::new();
                 let mut r = BufReader::new(s.try_clone().unwrap());
-                if r.read_line(&mut line).is_err() {
+                if r.read_line(&mut line).is_err() || line.is_empty() {
                     continue;
                 }
+                let mut content_len: usize = 0;
+                let mut content_type = String::new();
                 loop {
                     let mut h = String::new();
                     if r.read_line(&mut h).is_err() || h.trim().is_empty() {
                         break;
                     }
+                    if let Some((k, v)) = h.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("content-type") {
+                            content_type = v.trim().to_string();
+                        }
+                    }
                 }
-                let target = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+                let mut body_bytes = vec![0u8; content_len];
+                if content_len > 0 && r.read_exact(&mut body_bytes).is_err() {
+                    continue;
+                }
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let target = parts.next().unwrap_or("/").to_string();
+                let (path, query) = match target.split_once('?') {
+                    Some((p, qs)) => (p, Some(qs.to_string())),
+                    None => (target.as_str(), None),
+                };
                 let endpoint = path.trim_start_matches("/rest/").to_string();
                 let mut q: HashMap<String, Vec<String>> = HashMap::new();
-                for pair in query.split('&').filter(|p| !p.is_empty()) {
-                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                    q.entry(k.to_string()).or_default().push(decode(v));
+                let mut parse = |src: &str| {
+                    for pair in src.split('&').filter(|p| !p.is_empty()) {
+                        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                        q.entry(decode(k)).or_default().push(decode(v));
+                    }
+                };
+                if let Some(qs) = &query {
+                    parse(qs);
                 }
-                log2.lock().unwrap().push((endpoint.clone(), q.clone()));
+                if content_len > 0 {
+                    let form = String::from_utf8_lossy(&body_bytes);
+                    parse(&form);
+                }
                 let (code, body) = handler(&endpoint, &q);
+                record(Req { method, endpoint, query, content_type, params: q });
                 let _ = write!(
                     s,
                     "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -401,7 +521,7 @@ pub(crate) mod tests {
                 );
             }
         });
-        (url, log)
+        url
     }
 
     fn decode(s: &str) -> String {
@@ -536,5 +656,110 @@ pub(crate) mod tests {
         assert_eq!(parse_time("1970-01-01T00:00:00+"), None);
         assert_eq!(parse_time("1970-01-01T00:00:00+02:3"), None);
         assert_eq!(parse_time("nope"), None);
+    }
+
+    #[test]
+    fn form_post_sends_playlist_in_body_without_query() {
+        let (url, log) = fake_requests(Arc::new(|ep, _| match ep {
+            "createPlaylist" => (200, ok(r#""playlist":{"id":"pl-1","name":"Big"}"#)),
+            _ => (200, ok("")),
+        }));
+        let mut c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        c.form_post = true;
+        let songs: Vec<String> = (0..250).map(|i| format!("s{i}")).collect();
+        let id = c.save_playlist(None, "Big", &songs, |_| Ok(())).unwrap();
+        assert_eq!(id, "pl-1");
+        {
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), 2);
+            assert_eq!(log[0].endpoint, "ping");
+            let req = &log[1];
+            assert_eq!((req.method.as_str(), req.endpoint.as_str()), ("POST", "createPlaylist"));
+            assert_eq!(req.query, None, "all parameters must be in the body");
+            assert!(req.content_type.starts_with("application/x-www-form-urlencoded"), "{}", req.content_type);
+            assert_eq!(req.params["v"], ["1.16.1"]);
+            assert_eq!(req.params["c"], ["Honeycomb"]);
+            assert_eq!(req.params["f"], ["json"]);
+            assert_eq!(req.params["u"], ["ann"]);
+            assert!(req.params.contains_key("t") && req.params.contains_key("s"));
+            assert_eq!(req.params["name"], ["Big"]);
+            assert_eq!(req.params["songId"], songs);
+        }
+
+        log.lock().unwrap().clear();
+        c.save_playlist(Some("pl-1"), "Renamed", &songs, |_| Ok(())).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 3);
+        assert_eq!((log[1].method.as_str(), log[1].endpoint.as_str(), &log[1].query), ("POST", "createPlaylist", &None));
+        assert_eq!(log[1].params["playlistId"], ["pl-1"]);
+        assert_eq!(log[1].params["songId"], songs);
+        assert_eq!((log[2].method.as_str(), log[2].endpoint.as_str()), ("GET", "updatePlaylist"));
+        assert_eq!((log[2].params["playlistId"][0].as_str(), log[2].params["name"][0].as_str()), ("pl-1", "Renamed"));
+    }
+
+    #[test]
+    fn long_playlists_survive_a_redirect() {
+        let (url, log) = fake_requests(Arc::new(|ep, _| match ep {
+            "createPlaylist" => (200, ok(r#""playlist":{"id":"pl-1","name":"Big"}"#)),
+            _ => (200, ok("")),
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let front = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = r.read_line(&mut line);
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let target = line.split_whitespace().nth(1).unwrap_or("/");
+                let _ = write!(s, "HTTP/1.1 301 X\r\nLocation: {url}{target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let mut c = Client::new(&front, "ann", Auth::Password("pw".into()));
+        c.form_post = true;
+        let songs: Vec<String> = (0..250).map(|i| format!("s{i}")).collect();
+        assert_eq!(c.save_playlist(None, "Big", &songs, |_| Ok(())).unwrap(), "pl-1");
+        let log = log.lock().unwrap();
+        let sent = log.last().unwrap();
+        assert_eq!((sent.method.as_str(), sent.endpoint.as_str()), ("POST", "createPlaylist"));
+        assert_eq!(sent.params["songId"], songs);
+    }
+
+    #[test]
+    fn long_playlist_without_form_post_is_chunked() {
+        let (url, log) = fake_requests(Arc::new(|ep, _| match ep {
+            "createPlaylist" => (200, ok(r#""playlist":{"id":"pl-2","name":"Long"}"#)),
+            _ => (200, ok("")),
+        }));
+        let c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        assert!(!c.form_post);
+        let songs: Vec<String> = (0..450).map(|i| format!("s{i}")).collect();
+        let id = c.save_playlist(None, "Long", &songs, |_| Ok(())).unwrap();
+        assert_eq!(id, "pl-2");
+        {
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), 3);
+            assert!(log.iter().all(|r| r.method == "GET" && r.query.is_some()));
+            assert_eq!((log[0].endpoint.as_str(), log[0].params["name"][0].as_str()), ("createPlaylist", "Long"));
+            assert_eq!(log[0].params["songId"].as_slice(), &songs[..200]);
+            assert_eq!((log[1].endpoint.as_str(), log[1].params["playlistId"][0].as_str()), ("updatePlaylist", "pl-2"));
+            assert_eq!(log[1].params["songIdToAdd"].as_slice(), &songs[200..400]);
+            assert_eq!((log[2].endpoint.as_str(), log[2].params["playlistId"][0].as_str()), ("updatePlaylist", "pl-2"));
+            assert_eq!(log[2].params["songIdToAdd"].as_slice(), &songs[400..]);
+        }
+
+        // At most 200 songs still go in one GET.
+        log.lock().unwrap().clear();
+        c.save_playlist(None, "Exact", &songs[..200], |_| Ok(())).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].endpoint, "createPlaylist");
+        assert_eq!(log[0].params["songId"].as_slice(), &songs[..200]);
     }
 }

@@ -1583,7 +1583,7 @@ mod tests {
         rig.send(Cmd::Pause);
         let waiting: i64 = conn.query_row("SELECT COUNT(*) FROM remote_outbox WHERE kind = 'play'", [], |r| r.get(0)).unwrap();
         assert_eq!(waiting, 1, "the play waits for the server");
-        assert_eq!(crate::mirror::flush(&conn).unwrap(), 1);
+        assert_eq!(crate::mirror::flush(&conn).unwrap().sent, 1);
         crate::mirror::remove_source(&mut conn, id, None).unwrap();
     }
 }

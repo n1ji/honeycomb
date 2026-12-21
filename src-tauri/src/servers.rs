@@ -119,7 +119,10 @@ fn spawn_sync(app: AppHandle, id: i64, quiet: bool) {
         ev(0, false, None, None);
         let result = (|| -> anyhow::Result<(mirror::SyncReport, rusqlite::Connection, bool)> {
             let mut conn = db::open(&app.state::<AppState>().db_path)?;
-            mirror::flush(&conn)?;
+            let flushed = mirror::flush(&conn)?;
+            if !flushed.refused.is_empty() {
+                let _ = app.emit("server-refused", &flushed.refused);
+            }
             let client = mirror::client(&conn, id)?;
             let pulled = mirror::pull(&client, &|n| ev(n, false, None, None))?;
             let before = mirror::fingerprint(&conn, id)?;
@@ -167,11 +170,15 @@ pub fn spawn_worker(app: AppHandle) {
                 }
             }
             match mirror::flush(&conn) {
-                Ok(n) if n > 0 => {
-                    let _ = app.emit("servers-changed", ());
+                Ok(f) => {
+                    if !f.refused.is_empty() {
+                        let _ = app.emit("server-refused", &f.refused);
+                    }
+                    if f.sent > 0 || !f.refused.is_empty() {
+                        let _ = app.emit("servers-changed", ());
+                    }
                 }
                 Err(e) => eprintln!("servers: sending changes: {e:#}"),
-                _ => {}
             }
             let mut downloaded = 0;
             loop {

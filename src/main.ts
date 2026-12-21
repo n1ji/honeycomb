@@ -136,6 +136,12 @@ async function main() {
     setStatus(done ? "" : `Syncing server… ${songs.toLocaleString()} songs`);
     if (error) toast(`Server sync failed: ${error}`, true);
   });
+  await listen<string[]>("server-refused", (e) => {
+    const msgs = e.payload;
+    if (!msgs.length) return;
+    const more = msgs.length > 1 ? ` (and ${msgs.length - 1} more)` : "";
+    toast(`${msgs[0]}${more}`, true);
+  });
 
   await store.loadPlaylists();
   await store.loadRemote();
