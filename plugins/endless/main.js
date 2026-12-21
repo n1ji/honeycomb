@@ -352,6 +352,8 @@ export function activate(ctx) {
       },
     });
 
+    const targetRow = h("div", { class: "row" }, h("span", {}, "Soft"), targetSlider, h("span", {}, "Hard"), targetVal);
+
     const wCur = weights();
     const wGrit = h("input", { type: "range", min: 0, max: 100, value: String(wCur.grit), title: "Grit weight" });
     const wPunch = h("input", { type: "range", min: 0, max: 100, value: String(wCur.punch), title: "Punch weight" });
@@ -420,7 +422,7 @@ export function activate(ctx) {
 
     children.push(
       h("label", { class: "check" }, follow, "Match the queue's hardness"),
-      h("div", { class: "row" }, h("span", {}, "Soft"), targetSlider, h("span", {}, "Hard"), targetVal),
+      targetRow,
       h("label", { class: "row" }, h("span", {}, "What \"hard\" means"), preset),
       h("div", { class: "row" }, h("span", {}, "Grit"), wGrit),
       h("div", { class: "row" }, h("span", {}, "Punch"), wPunch),
@@ -436,6 +438,10 @@ export function activate(ctx) {
       on.checked = isOn();
       follow.checked = hardnessMode() === "follow";
       targetVal.textContent = String(hardnessTarget());
+      // Unused while following the queue; moving it still takes over.
+      const following = hardnessMode() === "follow";
+      targetRow.setAttribute("style", following ? "opacity: 0.45" : "");
+      targetRow.setAttribute("title", following ? "Not used while matching the queue. Move it to choose the hardness yourself." : "");
       if (nudgeInfo) nudgeInfo.textContent = nudgeSummary();
       for (const b of nudgeBtns) b.disabled = !isOn();
       if (mltBtn) {

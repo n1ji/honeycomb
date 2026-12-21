@@ -23,6 +23,11 @@ test("the slider leans towards songs played a lot or hardly at all", () => {
   assert.ok(pick(lib, { ...options, familiar: 0 }).every((id) => id < 10));
 });
 
+test("a heart doesn't outweigh a song that fits better", () => {
+  const lib = songs(40, (id) => ({ year: id === 1 || id === 20 ? 2000 : 2007, loved: id === 5 }));
+  assert.deepEqual(pick(lib, { ...options, count: 2 }), [20, 5]);
+});
+
 test("prefers a close tempo, half and double included", () => {
   const bpms = [140, 141, 70, 280, 139, 138];
   const lib = songs(40, (id) => ({ bpm: bpms[id - 1] ?? 105 }));
@@ -160,6 +165,7 @@ test("anchored nudges do not compound across topUps and safely replace only auto
   const values = { on: "1" };
   let sidebarClick;
   let trackMenuCb;
+  let style = "";
   const buttons = new Map();
   const makeEl = (tag, attrs = {}, kids = []) => {
     const el = {
@@ -172,6 +178,9 @@ test("anchored nudges do not compound across topUps and safely replace only auto
       listeners: new Map(),
       addEventListener(type, fn) {
         this.listeners.set(type, fn);
+      },
+      setAttribute(name, v) {
+        if (name === "style") style = v;
       },
       replaceChildren(...c) {
         for (const x of c) if (x && x._btn) buttons.set(x._btn, x._click);
@@ -236,6 +245,7 @@ test("anchored nudges do not compound across topUps and safely replace only auto
   // Open modal and click "Harder" -> should remove ONLY auto-added indices (>= 2), never index 0 (current) or index 1 (user pick).
   sidebarClick();
   await new Promise((r) => setTimeout(r, 15));
+  assert.match(style, /opacity/, "the hardness slider is faded while matching the queue");
   buttons.get("Harder")();
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(removed.length, 1);
@@ -307,6 +317,7 @@ test("in-flight onQueue events during enqueue or remove+enqueue do not wipe auto
     disabled: false,
     textContent: "",
     addEventListener() {},
+    setAttribute() {},
     replaceChildren() {},
   });
   let delayEnqueue = null;

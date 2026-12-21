@@ -246,8 +246,8 @@ export function pick(
       }
     }
 
-    if (t.loved) s += 0.75;
-    if (t.rating) s += (t.rating - 5) / 5;
+    if (t.loved) s += 0.375;
+    if (t.rating) s += (t.rating - 5) / (t.rating > 5 ? 10 : 5);
     if (skipped.has(t.id)) s -= 3;
     return s + lean * 2 * ((2 * Math.log1p(t.playCount)) / most - 1);
   };
