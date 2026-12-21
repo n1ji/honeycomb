@@ -5,6 +5,8 @@ import { openTrackMenu, removeSelected, run, setLoved, setRating } from "./actio
 import { openColumnsCustomizer, setLayoutSetting } from "./customize";
 import { dragFrom, saveSetting } from "./layout";
 import { MenuItem, openMenu, SEP } from "./menu";
+import { mode } from "./mode";
+import { coversControl, isCoversActive, onTrackViewChange, tracklistControl } from "./trackview";
 
 const rowH = () => (store.settings.density === "compact" ? 22 : 26);
 const OVERSCAN = 8;
@@ -100,10 +102,17 @@ let rowsEl: HTMLElement;
 let header: HTMLElement;
 let empty: HTMLElement;
 let frame = 0;
+let dirty = false;
+let pendingReset = false;
+let headerDirty = false;
+let colsDirty = false;
+let savedScrollTop = 0;
 /** Line showing where dragged rows will land. */
 let dropLine: HTMLElement;
 /** Positions in `viewIds` of rows being dragged inside the list, while a drag is on. */
 let dragging: number[] | null = null;
+
+const isVisible = () => mode() === "advanced" && !isCoversActive();
 
 /** In playlists and the queue the first column is the row's position, not the track number. */
 function positional(): boolean {
@@ -123,8 +132,12 @@ export function mountTrackList() {
   scroller.append(spacer, empty);
   root.append(header, scroller);
 
-  renderHeader();
-  scroller.addEventListener("scroll", schedule);
+  if (isVisible()) renderHeader();
+  else headerDirty = true;
+  scroller.addEventListener("scroll", () => {
+    if (isVisible()) savedScrollTop = scroller.scrollTop;
+    schedule();
+  });
   new ResizeObserver(schedule).observe(scroller);
 
   rowsEl.addEventListener("mousedown", onRowMouseDown);
@@ -167,11 +180,71 @@ export function mountTrackList() {
   });
   scroller.addEventListener("keydown", onKey);
 
+  const catchUp = () => {
+    if (!isVisible()) return;
+    if (colsDirty) {
+      colsDirty = false;
+      applyColumns();
+    }
+    if (headerDirty) {
+      headerDirty = false;
+      renderHeader();
+    }
+    if (pendingReset) {
+      pendingReset = false;
+      cursor = -1;
+      savedScrollTop = 0;
+      scroller.scrollTop = 0;
+      dirty = true;
+    } else if (scroller.scrollTop !== savedScrollTop) {
+      scroller.scrollTop = savedScrollTop;
+      dirty = true;
+    }
+    if (dirty) {
+      dirty = false;
+      render();
+    }
+  };
+
+  const applyVisibility = (sync: boolean) => {
+    const show = !isCoversActive();
+    if (!show && !root.hidden) {
+      if (mode() === "advanced") savedScrollTop = scroller.scrollTop;
+      clearTimeout(goTimer);
+      dragging = null;
+      dropLine.style.display = "none";
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    }
+    root.hidden = !show;
+    if (show && sync && mode() === "advanced") catchUp();
+  };
+
+  onTrackViewChange(applyVisibility);
+  tracklistControl.focus = () => {
+    if (isVisible()) scroller.focus({ preventScroll: true });
+  };
+
   store.on("visible", () => {
+    if (!isVisible()) {
+      dirty = true;
+      headerDirty = true;
+      if (store.listReset) pendingReset = true;
+      return;
+    }
+    if (colsDirty) {
+      colsDirty = false;
+      applyColumns();
+    }
+    headerDirty = false;
     renderHeader();
-    if (store.listReset) {
+    if (store.listReset || pendingReset) {
+      pendingReset = false;
       cursor = -1;
       scroller.scrollTop = 0;
+      savedScrollTop = 0;
     }
     schedule();
   });
@@ -179,9 +252,18 @@ export function mountTrackList() {
   store.on("tracks", schedule);
   store.on("queue", schedule);
   store.on("settings", () => {
+    if (!isVisible()) {
+      colsDirty = true;
+      headerDirty = true;
+      dirty = true;
+      return;
+    }
     applyColumns();
     renderHeader();
     schedule();
+  });
+  store.on("mode", () => {
+    if (isVisible()) catchUp();
   });
   header.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -194,6 +276,7 @@ export function mountTrackList() {
       schedule();
     }
   });
+  applyVisibility(false);
 }
 
 function renderHeader() {
@@ -319,11 +402,20 @@ function resizeHandle(c: Col, cell: HTMLElement): HTMLElement {
 }
 
 function schedule() {
+  if (!isVisible()) {
+    dirty = true;
+    return;
+  }
   if (!frame) frame = requestAnimationFrame(render);
 }
 
 function render() {
   frame = 0;
+  if (!isVisible()) {
+    dirty = true;
+    return;
+  }
+  dirty = false;
   const rows = store.visible;
   spacer.style.height = `${rows.length * rowH()}px`;
   empty.textContent = rows.length
@@ -574,12 +666,17 @@ function ensureVisible(i: number) {
   }
 }
 
-/** Scroll to and select the playing track, if it is in the current list. */
+/** Scroll to and select the playing track (or playing album in Covers), if in the current view. */
 export function revealPlaying() {
+  if (isCoversActive()) {
+    coversControl.revealPlaying();
+    return;
+  }
   const id = store.tick.trackId;
   const i = store.visible.findIndex((t) => t.id === id);
   if (i < 0) return;
   select(i, false, false);
   scroller.scrollTop = Math.max(0, i * rowH() - scroller.clientHeight / 2);
+  savedScrollTop = scroller.scrollTop;
   scroller.focus();
 }

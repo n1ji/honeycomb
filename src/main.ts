@@ -13,6 +13,7 @@ import { applyMode, mode, toggleMode } from "./ui/mode";
 import { applyTheme, openSettings } from "./ui/settings";
 import { needsSetup, openSetup } from "./ui/setup";
 import { mountSidebar } from "./ui/sidebar";
+import { mountCovers } from "./ui/covers";
 import { mountTrackList } from "./ui/tracklist";
 import "./styles.css";
 
@@ -46,6 +47,7 @@ async function main() {
   mountToolbar();
   mountBrowser();
   mountTrackList();
+  mountCovers();
   mountPlayerBar();
   mountNowPlaying();
   mountSplitters();

@@ -9,6 +9,7 @@ import { listenView, mode } from "./mode";
 import { openSmartEditor } from "./smarteditor";
 import { openTagEditor } from "./tageditor";
 import { openSync, SyncPick } from "./sync";
+import { coversControl, isCoversActive } from "./trackview";
 import { notifyLoved, pluginTrackMenuItems } from "../plugins";
 
 export async function run(fn: () => Promise<unknown>) {
@@ -23,7 +24,13 @@ export async function run(fn: () => Promise<unknown>) {
 export async function playPause() {
   if (!store.queue.trackIds.length) {
     if (mode() === "advanced") {
-      if (store.view.kind !== "queue" && store.visible.length) {
+      if (isCoversActive()) {
+        const ids = coversControl.playIds();
+        if (ids.length) {
+          await api.load(ids, 0);
+          return;
+        }
+      } else if (store.view.kind !== "queue" && store.visible.length) {
         let index = 0;
         if (store.selection.size) {
           let min = Infinity;

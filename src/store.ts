@@ -1,4 +1,7 @@
 import { api, Playlist, QueueState, RemoteState, Server, Signal, Tick, Track } from "./api";
+import { artistOf, collator } from "./track";
+
+export { artistOf, collator };
 
 export type View = { kind: "library" } | { kind: "inbox" } | { kind: "queue" } | { kind: "playlist"; id: number };
 
@@ -16,7 +19,7 @@ export interface Filters {
 /** One value per pane, as the sidebar's artist/album/genre shortcuts use. */
 export type GroupFilter = Partial<Record<keyof Filters, string>>;
 
-type Topic = "tracks" | "view" | "visible" | "selection" | "playlists" | "queue" | "tick" | "signal" | "settings" | "mode";
+type Topic = "tracks" | "view" | "filter" | "jump" | "visible" | "selection" | "playlists" | "queue" | "tick" | "signal" | "settings" | "mode";
 
 const REMOTE = "subsonic://";
 
@@ -189,6 +192,7 @@ class Store {
     this.settings.hiddenLibraries = value;
     await api.setSetting("hiddenLibraries", value);
     this.filters = { genre: null, artist: null, album: null };
+    this.emit("filter");
     this.emit("tracks");
     await this.refreshView("keepScroll");
   }
@@ -303,10 +307,21 @@ class Store {
 
   /** Show the library narrowed to an artist, album or genre (from the sidebar). */
   async showFiltered(filters: GroupFilter) {
-    if (this.view.kind !== "library") await this.setView({ kind: "library" });
     const one = (v: string | undefined) => (v === undefined ? null : [v]);
-    this.filters = { genre: one(filters.genre), artist: one(filters.artist), album: one(filters.album) };
-    this.recompute();
+    const next: Filters = { genre: one(filters.genre), artist: one(filters.artist), album: one(filters.album) };
+    if (this.view.kind !== "library") {
+      this.view = { kind: "library" };
+      this.filters = next;
+      this.sort = null;
+      this.selection.clear();
+      this.emit("view");
+      this.emit("jump");
+      await this.refreshView();
+    } else {
+      this.filters = next;
+      this.emit("jump");
+      this.recompute();
+    }
   }
 
   setFilter(key: keyof Filters, values: string[] | null) {
@@ -314,6 +329,7 @@ class Store {
     // Narrowing an outer pane resets the panes to its right.
     if (key === "genre") this.filters.artist = this.filters.album = null;
     if (key === "artist") this.filters.album = null;
+    this.emit("filter");
     this.recompute();
   }
 
@@ -369,17 +385,6 @@ class Store {
     }
   }
 }
-
-export function artistOf(t: Track): string {
-  return t.albumArtist || t.artist;
-}
-
-/**
- * One collator for every text comparison: case- and accent-insensitive.
- * (`localeCompare` with options builds a new one on every call, which made
- * sorting 100k tracks take seconds.)
- */
-export const collator = new Intl.Collator(undefined, { sensitivity: "base" });
 
 /** Rank of each distinct text value in collation order; equal-looking values share a rank. */
 function ranks(values: Iterable<string>): Map<string, number> {

@@ -13,6 +13,7 @@ import { openSettings } from "./settings";
 import { openLibrariesMenu } from "./sidebar";
 import { openStats } from "./stats";
 import { openSync, syncLabel } from "./sync";
+import { albumMark, cover, tile } from "./tiles";
 import { offlineMark } from "./tracklist";
 import { vgrid, VGrid } from "./vgrid";
 
@@ -32,28 +33,6 @@ interface PageView {
 }
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
-
-/** A stable hue per name, for covers that have no artwork. */
-function hue(name: string): number {
-  let x = 7;
-  for (let i = 0; i < name.length; i++) x = (x * 31 + name.charCodeAt(i)) >>> 0;
-  return x % 360;
-}
-
-/** A square (or, for artists, hexagonal) cover; without artwork it shows the name's first letter on its own tint. */
-function cover(artId: number | null, name: string, lazy = true): HTMLElement {
-  const box = h("div", { class: "ln-cover", "data-letter": (name.trim()[0] ?? "♫").toUpperCase() });
-  box.style.setProperty("--tint", `hsl(${hue(name)} 42% 52%)`);
-  if (artId !== null) {
-    const img = h("img", { alt: "", decoding: "async", draggable: "false" });
-    img.addEventListener("load", () => img.classList.add("ready"));
-    img.addEventListener("error", () => img.remove());
-    if (lazy) img.dataset.src = artUrl(artId);
-    else img.src = artUrl(artId);
-    box.append(img);
-  }
-  return box;
-}
 
 /**
  * Listening mode: albums, artists, playlists and songs with search, a page
@@ -296,8 +275,8 @@ export function mountListening() {
 
   /** Advanced mode, with the track list narrowed to an artist or album. */
   const manageGroup = (artist: string, album?: string) => async () => {
-    await setMode("advanced");
     await store.showFiltered(album === undefined ? { artist } : { artist, album });
+    await setMode("advanced");
   };
 
   const albumMenu = (e: MouseEvent, a: Album, here = false) => {
@@ -306,50 +285,6 @@ export function mountListening() {
   };
 
   // ---------- tiles ----------
-
-  function tile(o: { art: HTMLElement; title: string; sub: string; mark?: HTMLElement | null; playing?: boolean; open: () => void; play: () => void; menu: (e: MouseEvent) => void }) {
-    const el = h(
-      "div",
-      { class: `ln-tile${o.playing ? " playing" : ""}`, title: o.title, onclick: o.open },
-      o.art,
-      h("div", { class: "ln-tile-title" }, o.mark, o.title),
-      h("div", { class: "ln-tile-sub" }, o.sub),
-    );
-    o.art.append(
-      h(
-        "button",
-        {
-          class: "ln-tile-play",
-          type: "button",
-          title: "Play",
-          onclick: (e: Event) => {
-            e.stopPropagation();
-            o.play();
-          },
-        },
-        "▶",
-      ),
-    );
-    el.addEventListener("contextmenu", o.menu as EventListener);
-    return el;
-  }
-
-  /** ● when every server song of the album is kept on this computer, ↓ while it downloads. */
-  function albumMark(a: Album): HTMLElement | null {
-    if (!store.remote.size) return null;
-    let kept = 0;
-    let remote = 0;
-    let downloading = false;
-    for (const id of a.ids) {
-      const s = store.remote.get(id);
-      if (!s) continue;
-      remote++;
-      if (s === "downloading") downloading = true;
-      else if (s !== "remote") kept++;
-    }
-    if (downloading) return h("span", { class: "offline-mark", title: "Downloading to this computer" }, "↓");
-    return remote && kept === remote ? h("span", { class: "offline-mark", title: "On this computer" }, "●") : null;
-  }
 
   const playingAlbum = () => {
     const t = store.nowPlaying;
@@ -361,7 +296,7 @@ export function mountListening() {
       art: cover(a.artId, albumTitle(a)),
       title: albumTitle(a),
       sub,
-      mark: albumMark(a),
+      mark: albumMark(a.ids),
       playing: a.key === playingAlbum(),
       open: () => show({ kind: "album", key: a.key }),
       play: () => play(a.ids),
@@ -620,7 +555,7 @@ export function mountListening() {
       title: albumTitle(a),
       lines: [
         h("span", {}, ...artistLinks(a.artist, "ln-link accent")),
-        h("span", { class: "muted" }, albumMark(a), [a.year, plural(a.ids.length, "song"), fmtTotal(a.duration)].filter(Boolean).join(" · ")),
+        h("span", { class: "muted" }, albumMark(a.ids), [a.year, plural(a.ids.length, "song"), fmtTotal(a.duration)].filter(Boolean).join(" · ")),
       ],
       ids,
       more: (e) => albumMenu(e, a, true),

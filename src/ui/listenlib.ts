@@ -1,5 +1,7 @@
-import { Track } from "../api";
 import { artistOf, store } from "../store";
+import { albumKey, albumTitle, artistName } from "./coverslib";
+
+export { albumKey, albumTitle, artistName };
 
 export interface Album {
   key: string;
@@ -32,9 +34,6 @@ export interface Library {
   byName: Map<string, Artist>;
 }
 
-export const albumKey = (t: Track) => `${t.album}\u0000${artistOf(t)}`;
-export const albumTitle = (a: Album) => a.title || "Unknown album";
-export const artistName = (name: string) => name || "Unknown artist";
 /** "A; B" credits each artist on their own. */
 export const splitArtists = (name: string) => {
   const parts = name.split(";").map((p) => p.trim()).filter(Boolean);

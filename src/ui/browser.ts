@@ -1,7 +1,20 @@
 import { Track } from "../api";
 import { artistOf, collator, Filters, store } from "../store";
 import { $, fmtTotal, h, modKey } from "../util";
-import { openTrackMenu } from "./actions";
+import { openTrackMenu, run } from "./actions";
+import { COVER_SORTS, CoverSort } from "./coverslib";
+import {
+  activeDrill,
+  closeDrill,
+  coversSort,
+  isCoversActive,
+  onCoversSortChange,
+  onCoversSummary,
+  onTrackViewChange,
+  setCoversSort,
+  setTrackView,
+  toolbarControl,
+} from "./trackview";
 
 /**
  * The three-pane column browser above the track list: Genre → Artist → Album.
@@ -145,13 +158,75 @@ export function mountBrowser() {
   store.on("settings", render);
 }
 
-/** Header above the list: view title, counts and search box. */
+/** Header above the list: view title, counts, view switch, covers sort and search box. */
 export function mountToolbar() {
   const title = $("#view-title");
   const summary = $("#view-summary");
   const search = $("#search") as HTMLInputElement;
 
+  const backBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "covers-back",
+      title: "Back to Covers (Esc)",
+      "aria-label": "Back to Covers",
+      hidden: true,
+      onclick: () => closeDrill(),
+    },
+    "‹ Covers",
+  );
+  title.parentElement!.prepend(backBtn);
+
+  const sortSelect = h("select", {
+    class: "input covers-sort",
+    title: "Sort covers",
+    "aria-label": "Sort covers",
+    hidden: true,
+  });
+  for (const [k, label] of Object.entries(COVER_SORTS)) {
+    sortSelect.append(h("option", { value: k }, label));
+  }
+  sortSelect.value = coversSort();
+  sortSelect.addEventListener("change", () => {
+    void run(() => setCoversSort(sortSelect.value as CoverSort));
+  });
+
+  const listBtn = h(
+    "button",
+    {
+      type: "button",
+      title: "Show songs as a list",
+      "aria-pressed": "true",
+      onclick: () => void run(() => setTrackView("list")),
+    },
+    "List",
+  );
+  const coversBtn = h(
+    "button",
+    {
+      type: "button",
+      title: "Show albums as covers",
+      "aria-pressed": "false",
+      onclick: () => void run(() => setTrackView("covers")),
+    },
+    "Covers",
+  );
+  const viewSwitch = h(
+    "div",
+    { class: "view-switch", role: "group", "aria-label": "Track view" },
+    listBtn,
+    coversBtn,
+  );
+  const tools = h("div", { class: "toolbar-tools" }, sortSelect, viewSwitch);
+  search.replaceWith(tools);
+  tools.append(search);
+
   let timer = 0;
+  toolbarControl.setSearch = (value: string) => {
+    clearTimeout(timer);
+    search.value = value;
+  };
   search.addEventListener("input", () => {
     clearTimeout(timer);
     timer = window.setTimeout(() => {
@@ -161,6 +236,7 @@ export function mountToolbar() {
   });
   search.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      clearTimeout(timer);
       search.value = "";
       store.search = "";
       store.recompute();
@@ -168,18 +244,60 @@ export function mountToolbar() {
     }
   });
 
-  store.on("visible", () => {
+  let albumCount: number | null = null;
+
+  const renderHeading = () => {
+    const drill = activeDrill();
     const v = store.view;
-    title.textContent =
-      v.kind === "library"
+    const name = drill
+      ? drill.albumTitle
+      : v.kind === "library"
         ? "Music"
         : v.kind === "inbox"
           ? "Inbox"
           : v.kind === "queue"
             ? "Next Up"
             : (store.currentPlaylist?.name ?? "Playlist");
+    title.textContent = name;
+    title.title = name;
     const n = store.visible.length;
     const total = store.visible.reduce((s, t) => s + t.duration, 0);
-    summary.textContent = `${n.toLocaleString()} track${n === 1 ? "" : "s"} · ${fmtTotal(total)}`;
+    const tracksPart = `${n.toLocaleString()} track${n === 1 ? "" : "s"} · ${fmtTotal(total)}`;
+    const summaryText =
+      isCoversActive() && albumCount !== null
+        ? `${albumCount.toLocaleString()} album${albumCount === 1 ? "" : "s"} · ${tracksPart}`
+        : tracksPart;
+    summary.textContent = summaryText;
+    summary.title = summaryText;
+  };
+
+  const renderControls = () => {
+    const inQueue = store.view.kind === "queue";
+    const covers = isCoversActive();
+    if (!covers) albumCount = null;
+    backBtn.hidden = activeDrill() === null;
+    viewSwitch.hidden = inQueue;
+    sortSelect.hidden = !covers;
+    sortSelect.value = coversSort();
+    listBtn.classList.toggle("on", !covers);
+    listBtn.setAttribute("aria-pressed", String(!covers));
+    coversBtn.classList.toggle("on", covers);
+    coversBtn.setAttribute("aria-pressed", String(covers));
+    renderHeading();
+  };
+
+  onTrackViewChange(renderControls);
+  onCoversSortChange(() => {
+    sortSelect.value = coversSort();
   });
+  onCoversSummary((count) => {
+    albumCount = count;
+    renderHeading();
+  });
+  store.on("view", () => {
+    albumCount = null;
+  });
+  store.on("visible", renderHeading);
+  store.on("playlists", renderHeading);
+  renderControls();
 }
