@@ -45,6 +45,7 @@ export function activate(ctx) {
   let nudgeBaseBpm = null;
 
   const isOn = () => settings.get("on") === "1";
+  const forgottenAlbums = () => settings.get("forgottenAlbums") === "1";
   const hardnessMode = () => (settings.get("hardnessMode") === "target" ? "target" : "follow");
   const hardnessTarget = () => Number(settings.get("hardnessTarget") ?? 50);
   const hardnessPreset = () => settings.get("hardnessPreset") ?? "balanced";
@@ -124,6 +125,7 @@ export function activate(ctx) {
     familiar: Number(settings.get("familiar") ?? 50),
     genre: settings.get("genre") ?? "",
     lovedOnly: settings.get("lovedOnly") === "1",
+    forgottenAlbums: forgottenAlbums(),
     skipped,
     now: Date.now() / 1000,
     hardnessMode: hardnessMode(),
@@ -328,6 +330,14 @@ export function activate(ctx) {
       title: "How familiar the songs are",
       onchange: (e) => settings.set("familiar", e.target.value),
     });
+    const forgotten = h("input", {
+      type: "checkbox",
+      checked: forgottenAlbums(),
+      onchange: async (e) => {
+        await settings.set("forgottenAlbums", e.target.checked ? "1" : "0");
+        redrawAll();
+      },
+    });
 
     const follow = h("input", {
       type: "checkbox",
@@ -428,6 +438,15 @@ export function activate(ctx) {
       h("div", { class: "row" }, h("span", {}, "Punch"), wPunch),
       h("div", { class: "row" }, h("span", {}, "Density"), wDensity),
       h("div", { class: "row" }, h("span", {}, "Hardly played"), familiar, h("span", {}, "Old favorites")),
+      h(
+        "label",
+        {
+          class: "check",
+          title: "Leans towards songs you've never played, from albums where you gave a song a heart or at least 4 stars",
+        },
+        forgotten,
+        "Dig up songs from albums I like",
+      ),
       h("label", { class: "row" }, h("span", {}, "Genre"), genre),
       h("label", { class: "check" }, loved, "Only songs with a heart"),
       h("p", { class: "muted" }, "Your own picks play first. Changes count for the next songs added. It waits while repeat is on."),
@@ -436,6 +455,7 @@ export function activate(ctx) {
     const redraw = async () => {
       if (!el.isConnected) return redraws.delete(redraw);
       on.checked = isOn();
+      forgotten.checked = forgottenAlbums();
       follow.checked = hardnessMode() === "follow";
       targetVal.textContent = String(hardnessTarget());
       // Unused while following the queue; moving it still takes over.

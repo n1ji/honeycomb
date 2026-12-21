@@ -5,6 +5,8 @@
 const HALF_DAY = 12 * 3600;
 const ARTIST_GAP = 4;
 
+export const FORGOTTEN_ALBUM_BONUS = 1;
+
 export const PRESETS = {
   balanced: { grit: 34, punch: 33, density: 33 },
   guitars: { grit: 60, punch: 15, density: 25 },
@@ -48,6 +50,8 @@ const tempoGap = (a, b) => {
 };
 
 const artistOf = (t) => (t.albumArtist || t.artist || "").toLowerCase();
+const albumKey = (t) => `${t.album}\u0000${t.albumArtist || t.artist || ""}`;
+const isLiked = (t) => !!(t.loved || t.rating >= 8);
 
 /** Keep the `k` highest-scoring `{ t, s }` entries using a min-heap (O(N log K)). */
 function topK(items, k) {
@@ -102,6 +106,7 @@ function topK(items, k) {
  * @param {number} [o.familiar] 0 (hardly played) to 100 (played a lot)
  * @param {string} [o.genre] "" for any, "same" for the seed's, or a genre
  * @param {boolean} [o.lovedOnly]
+ * @param {boolean} [o.forgottenAlbums] boost never-played songs from albums with another liked song
  * @param {Set<number>} [o.skipped]
  * @param {number} [o.now] Unix seconds
  * @param {() => number} [o.random]
@@ -124,6 +129,7 @@ export function pick(
     familiar = 50,
     genre = "",
     lovedOnly = false,
+    forgottenAlbums = false,
     skipped = new Set(),
     now = Date.now() / 1000,
     random = Math.random,
@@ -190,6 +196,24 @@ export function pick(
   }
   if (!pool.length) return [];
 
+  /** @type {Set<string> | null} */
+  let likedAlbums = null;
+  /** @type {Set<string> | null} */
+  let multiLikedAlbums = null;
+  if (forgottenAlbums) {
+    likedAlbums = new Set();
+    multiLikedAlbums = new Set();
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      if (isLiked(t) && t.album) {
+        const key = albumKey(t);
+        if (likedAlbums.has(key)) multiLikedAlbums.add(key);
+        else likedAlbums.add(key);
+      }
+    }
+    if (!likedAlbums.size) likedAlbums = null;
+  }
+
   let maxPlays = 1;
   for (let i = 0; i < pool.length; i++) {
     if (pool[i].playCount > maxPlays) maxPlays = pool[i].playCount;
@@ -250,8 +274,11 @@ export function pick(
 
     if (t.loved) s += 0.375;
     if (t.rating) s += (t.rating - 5) / (t.rating > 5 ? 10 : 5);
+    if (likedAlbums && !t.playCount && !(t.rating >= 1 && t.rating <= 5) && t.album) {
+      if ((isLiked(t) ? multiLikedAlbums : likedAlbums).has(albumKey(t))) s += FORGOTTEN_ALBUM_BONUS;
+    }
     if (skipped.has(t.id)) s -= 3;
-    return s + lean * 2 * ((2 * Math.log1p(t.playCount)) / most - 1);
+    return s + lean * 2 * ((2 * Math.log1p(t.playCount || 0)) / most - 1);
   };
 
   const k = Math.max(count * 20, 200);
