@@ -1,10 +1,11 @@
 import { api, artUrl, Track } from "../api";
+import { pluginTrackMenuItems } from "../plugins";
 import { store } from "../store";
 import { fmtTime, h, heart, stars } from "../util";
 import { run, setLoved, setRating } from "./actions";
 import { saveSetting } from "./layout";
 import { mountLyrics } from "./lyrics";
-import { openMenu } from "./menu";
+import { openMenu, SEP } from "./menu";
 import { offlineMark } from "./tracklist";
 
 /** How many upcoming songs the Next Up list draws; the rest is a count. */
@@ -109,9 +110,11 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
       );
       row.addEventListener("contextmenu", (e) => {
         e.preventDefault();
+        const pluginItems = pluginTrackMenuItems([id]);
         openMenu(e.clientX, e.clientY, [
           { label: "Play now", action: () => run(() => api.cmd("jump", start + i)) },
           { label: "Remove from Next Up", action: () => run(() => api.removeFromQueue([start + i])) },
+          ...(pluginItems.length ? [SEP, ...pluginItems] : []),
         ]);
       });
       return row;
