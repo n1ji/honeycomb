@@ -19,6 +19,8 @@ export interface VGridOptions {
   sig?: (i: number) => string;
   /** Runs after items are mounted, moved or unmounted. */
   onRender?: () => void;
+  /** Take over an existing scroller element in place instead of creating a new one. */
+  el?: HTMLElement;
 }
 
 export interface VGrid {
@@ -34,6 +36,8 @@ export interface VGrid {
   patch: (update?: (i: number, node: HTMLElement) => void, top?: number) => void;
   /** Scroll just enough to bring item `i` into view (or center it), and ensure it is mounted. */
   scrollToIndex: (i: number, align?: "nearest" | "center") => void;
+  /** Release listeners, observers and timers before handing `el` to another grid or dropping it. */
+  dispose: () => void;
   cols: () => number;
   pageRows: () => number;
   getLive: (i: number) => HTMLElement | undefined;
@@ -50,7 +54,8 @@ const OVERSCAN = 3;
 export function vgrid(o: VGridOptions): VGrid {
   const spacer = h("div", { class: "vg-spacer" });
   const empty = h("div", { class: "ln-empty muted" });
-  const el = h("div", { class: "vg", tabindex: 0 }, o.header, spacer, empty);
+  const reuse = o.el !== undefined;
+  const el = o.el ?? h("div", { class: "vg", tabindex: 0 });
   const live = new Map<number, HTMLElement>();
   let frame = 0;
   let cols = 1;
@@ -74,8 +79,7 @@ export function vgrid(o: VGridOptions): VGrid {
     }
   };
 
-  const measure = (spec: VGridTile | undefined): boolean => {
-    const width = spacer.clientWidth;
+  const measure = (spec: VGridTile | undefined, width = spacer.clientWidth): boolean => {
     if (spec) {
       const { min, extra, gap } = spec;
       const c = Math.max(1, Math.floor((width + gap) / (min + gap)));
@@ -210,11 +214,33 @@ export function vgrid(o: VGridOptions): VGrid {
     o.onRender?.();
   };
 
+  if (reuse) {
+    // Size the new spacer before swapping children so the scroller's height never collapses.
+    const prevSpacer = el.querySelector<HTMLElement>(":scope > .vg-spacer");
+    const prevWidth = prevSpacer?.clientWidth ?? 0;
+    if (prevWidth > 0) {
+      measure(tileSpec(), prevWidth);
+      spacer.style.height = `${Math.ceil(o.count() / cols) * cellH}px`;
+    } else if (prevSpacer && prevSpacer.style.height) {
+      spacer.style.height = prevSpacer.style.height;
+    }
+    if (o.header) el.replaceChildren(o.header, spacer, empty);
+    else el.replaceChildren(spacer, empty);
+  } else {
+    if (o.header) el.append(o.header);
+    el.append(spacer, empty);
+  }
+
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(render);
   };
   el.addEventListener("scroll", schedule, { passive: true });
-  new ResizeObserver(schedule).observe(el);
+  const ro = new ResizeObserver(schedule);
+  ro.observe(el);
+  if (reuse) {
+    lastTop = el.scrollTop;
+    render();
+  }
 
   return {
     el,
@@ -237,9 +263,11 @@ export function vgrid(o: VGridOptions): VGrid {
     restore(top) {
       clear();
       render();
-      el.scrollTop = top;
-      lastTop = el.scrollTop;
-      render();
+      if (el.scrollTop !== top) {
+        el.scrollTop = top;
+        lastTop = el.scrollTop;
+        render();
+      }
     },
     patch,
     scrollToIndex(i, align = "nearest") {
@@ -259,6 +287,16 @@ export function vgrid(o: VGridOptions): VGrid {
       }
       lastTop = el.scrollTop;
       render();
+    },
+    dispose() {
+      el.removeEventListener("scroll", schedule);
+      ro.disconnect();
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      clearTimeout(imgTimer);
+      imgTimer = 0;
     },
     cols: () => cols,
     pageRows: () => (cellH > 0 ? Math.max(1, Math.floor(el.clientHeight / cellH)) : 1),

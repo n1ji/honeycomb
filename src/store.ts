@@ -62,6 +62,8 @@ class Store {
 
   /** Bumped whenever track data changes; caches below are keyed on it. */
   tracksVersion = 0;
+  /** Like `tracksVersion`, except sound-only updates leave it alone. */
+  libraryVersion = 0;
   /** Bumped whenever `viewIds` changes. */
   viewVersion = 0;
   private cache: SortCache | null = null;
@@ -93,6 +95,7 @@ class Store {
     if (gen !== this.loadGen) return;
     this.tracks = new Map(list.map((t) => [t.id, t]));
     this.tracksVersion++;
+    this.libraryVersion++;
     this.emit("tracks");
     await this.refreshView(background ? "keepScroll" : "reset");
   }
@@ -116,9 +119,10 @@ class Store {
     this.emit("playlists");
   }
 
-  updateTracks(list: Track[]) {
+  updateTracks(list: Track[], soundOnly = false) {
     for (const t of list) this.tracks.set(t.id, t);
     this.tracksVersion++;
+    if (!soundOnly) this.libraryVersion++;
     this.emit("tracks");
     this.recompute("keepAll");
   }
@@ -126,6 +130,7 @@ class Store {
   async removeTracks(ids: number[]) {
     for (const id of ids) this.tracks.delete(id);
     this.tracksVersion++;
+    this.libraryVersion++;
     this.emit("tracks");
     await this.refreshView("keepScroll");
   }

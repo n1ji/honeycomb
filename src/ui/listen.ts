@@ -81,9 +81,10 @@ export function mountListening() {
   let current: PageView = { el: h("div", {}) };
   let query = "";
   let dirty = true;
+  let dirtyTop: number | undefined;
   let drawn = "";
-  /** What a page's contents depend on; anything else (play counts, offline dots) is a repaint. */
-  const stamp = () => `${store.tracksVersion}|${store.settings.hiddenLibraries ?? ""}|${store.folders.join("\n")}`;
+  /** What a page's contents depend on; offline state alone is a repaint and sound values alone are skipped. */
+  const stamp = () => `${store.libraryVersion}|${store.settings.hiddenLibraries ?? ""}|${store.folders.join("\n")}`;
 
   const now = mountNowView(root, {
     album: (t) => show({ kind: "album", key: albumKey(t) }),
@@ -93,9 +94,9 @@ export function mountListening() {
   nowView.toggle = now.toggle;
   listenView.pageIds = async () => {
     if (dirty || redraw) {
-      if (redraw) cancelAnimationFrame(redraw);
-      redraw = 0;
-      draw();
+      const top = dirtyTop;
+      dirtyTop = undefined;
+      draw(top);
     }
     return (await current.ids?.()) ?? [];
   };
@@ -120,19 +121,38 @@ export function mountListening() {
     draw(prev.top);
   }
 
+  const reuse = (grid?: VGrid): HTMLElement | undefined => {
+    if (!grid || !grid.el.isConnected) return undefined;
+    grid.dispose();
+    return grid.el;
+  };
+
   /** Build the page again from the store. `top` is where to scroll; undefined stays put. */
   function draw(top?: number) {
+    if (redraw) {
+      cancelAnimationFrame(redraw);
+      redraw = 0;
+    }
     if (mode() !== "listening") {
       dirty = true;
+      if (top !== undefined) dirtyTop = top;
       return;
     }
     dirty = false;
+    dirtyTop = undefined;
     drawn = stamp();
-    const at = top ?? current.grid?.el.scrollTop ?? 0;
-    pendingTop = at;
-    current = build();
-    pageBox.replaceChildren(current.el);
-    current.grid?.restore(at);
+    const staying = top === undefined;
+    const prev = current;
+    if (top !== undefined) pendingTop = top;
+    else if (!prev.el.classList.contains("ln-fill")) pendingTop = prev.grid?.el.scrollTop ?? 0;
+    const next = build(staying && prev.grid?.el === prev.el ? prev.grid : undefined, staying);
+    const kept = next.el === prev.el;
+    if (!kept) prev.grid?.dispose();
+    current = next;
+    if (!kept) {
+      pageBox.replaceChildren(current.el);
+      current.grid?.restore(top ?? 0);
+    }
     renderTabs();
     libsBtn.style.display = store.libraries().length > 1 || store.hiddenLibraries().size ? "" : "none";
     libsBtn.classList.toggle("on", store.hiddenLibraries().size > 0);
@@ -159,7 +179,7 @@ export function mountListening() {
   /** What the search matches in each tab, worked out once per query. */
   function results() {
     const lib = library();
-    const key = `${query}\u0000${store.tracksVersion}\u0000${store.settings.hiddenLibraries ?? ""}\u0000${store.playlists.length}`;
+    const key = `${query}\u0000${store.libraryVersion}\u0000${store.settings.hiddenLibraries ?? ""}\u0000${store.playlists.length}`;
     if (found?.key === key) return found;
     const words = query.split(/\s+/);
     const has = (text: string) => words.every((w) => text.includes(w));
@@ -313,7 +333,7 @@ export function mountListening() {
 
   // ---------- tabs ----------
 
-  function albumsTab(): PageView {
+  function albumsTab(keep?: VGrid): PageView {
     const sort = (store.settings["listen.albumSort"] as AlbumSort) in ALBUM_SORTS ? (store.settings["listen.albumSort"] as AlbumSort) : "artist";
     const list = query ? results().albums : albumsBy(sort);
     const pick = h("select", { class: "input ln-sort", title: "Order" });
@@ -325,6 +345,7 @@ export function mountListening() {
       }),
     );
     const grid = vgrid({
+      el: reuse(keep),
       tile: tileSize(),
       header: summary(plural(list.length, "album"), query ? null : pick),
       count: () => list.length,
@@ -334,9 +355,10 @@ export function mountListening() {
     return { el: grid.el, grid, ids: () => unique(list.flatMap((a) => a.ids)) };
   }
 
-  function artistsTab(): PageView {
+  function artistsTab(keep?: VGrid): PageView {
     const list = query ? results().artists : library().artists;
     const grid = vgrid({
+      el: reuse(keep),
       tile: tileSize(),
       header: summary(plural(list.length, "artist")),
       count: () => list.length,
@@ -368,7 +390,7 @@ export function mountListening() {
 
   const playlistKindLabel = (p: Playlist) => (p.kind === "smart" ? "Smart playlist" : p.readonly ? "Read-only playlist" : "Playlist");
 
-  function playlistsTab(): PageView {
+  function playlistsTab(keep?: VGrid): PageView {
     const list = query ? results().playlists : store.playlists;
     const create = h(
       "button",
@@ -387,6 +409,7 @@ export function mountListening() {
       "New playlist…",
     );
     const grid = vgrid({
+      el: reuse(keep),
       tile: tileSize(),
       header: summary(plural(list.length, "playlist"), query ? null : create),
       count: () => list.length,
@@ -432,7 +455,7 @@ export function mountListening() {
    * A list of songs under `header`. `numbered` rows show track numbers (an
    * album's own page); otherwise each row has its cover, artist and album.
    */
-  function songList(ids: number[], header: HTMLElement, o: { numbered?: boolean; album?: Album; empty: () => string }): VGrid {
+  function songList(ids: number[], header: HTMLElement, o: { numbered?: boolean; album?: Album; empty: () => string; el?: HTMLElement }): VGrid {
     const rows: Row[] = [];
     const discs = o.numbered ? new Set(ids.map((id) => store.tracks.get(id)?.discNo ?? 1)) : null;
     let disc = -1;
@@ -447,6 +470,7 @@ export function mountListening() {
     });
     const lib = library();
     return vgrid({
+      el: o.el,
       rowH: o.numbered ? 38 : 48,
       header,
       count: () => rows.length,
@@ -497,10 +521,10 @@ export function mountListening() {
     });
   }
 
-  function songsTab(): PageView {
+  function songsTab(keep?: VGrid): PageView {
     const ids = query ? results().songs : library().songs;
     const shuffle = h("button", { class: "btn", type: "button", onclick: () => play(shuffled(ids)) }, "Shuffle all");
-    const grid = songList(ids, summary(plural(ids.length, "song"), ids.length > 1 ? shuffle : null), { empty: emptyText("songs") });
+    const grid = songList(ids, summary(plural(ids.length, "song"), ids.length > 1 ? shuffle : null), { empty: emptyText("songs"), el: reuse(keep) });
     return { el: grid.el, grid, ids: () => ids };
   }
 
@@ -548,7 +572,7 @@ export function mountListening() {
     el: h("div", { class: "ln-missing" }, h("p", { class: "muted" }, `This ${what} isn't in your library anymore.`), h("button", { class: "btn", type: "button", onclick: () => back() }, "Back")),
   });
 
-  function albumPage(key: string): PageView {
+  function albumPage(key: string, keep?: VGrid): PageView {
     const a = library().byKey.get(key);
     if (!a) return gone("album");
     const art = cover(a.artId, albumTitle(a), false);
@@ -563,11 +587,11 @@ export function mountListening() {
       ids,
       more: (e) => albumMenu(e, a, true),
     });
-    const grid = songList(a.ids, head, { numbered: true, album: a, empty: () => "" });
+    const grid = songList(a.ids, head, { numbered: true, album: a, empty: () => "", el: reuse(keep) });
     return { el: grid.el, grid, ids };
   }
 
-  function artistPage(name: string): PageView {
+  function artistPage(name: string, keep?: VGrid): PageView {
     const lib = library();
     const a = lib.byName.get(name) ?? lib.byName.get(splitArtists(name)[0]);
     if (!a) return gone("artist");
@@ -585,6 +609,7 @@ export function mountListening() {
       hex: true,
     });
     const grid = vgrid({
+      el: reuse(keep),
       tile: tileSize(),
       header: head,
       count: () => albums.length,
@@ -593,11 +618,12 @@ export function mountListening() {
     return { el: grid.el, grid, ids };
   }
 
-  function playlistPage(id: number): PageView {
+  function playlistPage(id: number, staying: boolean): PageView {
     const p = store.playlists.find((x) => x.id === id);
     if (!p) return gone("playlist");
-    const box = h("div", { class: "ln-fill" });
-    const view: PageView = { el: box, ids: () => idsOfPlaylist(id) };
+    const keepBox = staying && current.el.classList.contains("ln-fill") && current.el.isConnected;
+    const box = keepBox ? current.el : h("div", { class: "ln-fill" });
+    const view: PageView = { el: box, grid: keepBox ? current.grid : undefined, ids: () => idsOfPlaylist(id) };
     void run(async () => {
       const ids = await idsOfPlaylist(id);
       if (current !== view) return;
@@ -613,7 +639,9 @@ export function mountListening() {
           openSongMenu(e.clientX, e.clientY, ids, { manage: managePlaylist(p) });
         },
       });
+      const kept = reuse(view.grid);
       const grid = songList(ids, head, {
+        el: kept,
         empty: () =>
           p.kind === "smart"
             ? "No songs match this playlist's rules right now."
@@ -622,24 +650,32 @@ export function mountListening() {
               : "This playlist is empty. Right-click a song or an album and choose Add to playlist.",
       });
       view.grid = grid;
-      box.replaceChildren(grid.el);
-      grid.restore(pendingTop);
+      if (!kept) {
+        box.replaceChildren(grid.el);
+        grid.restore(pendingTop);
+      }
     });
     return view;
   }
   /** Where a playlist page scrolls once its songs have arrived. */
   let pendingTop = 0;
 
-  function build(): PageView {
+  function build(keep?: VGrid, staying = false): PageView {
     switch (page.kind) {
       case "album":
-        return albumPage(page.key);
+        return albumPage(page.key, keep);
       case "artist":
-        return artistPage(page.name);
+        return artistPage(page.name, keep);
       case "playlist":
-        return playlistPage(page.id);
+        return playlistPage(page.id, staying);
       default:
-        return page.tab === "albums" ? albumsTab() : page.tab === "artists" ? artistsTab() : page.tab === "playlists" ? playlistsTab() : songsTab();
+        return page.tab === "albums"
+          ? albumsTab(keep)
+          : page.tab === "artists"
+            ? artistsTab(keep)
+            : page.tab === "playlists"
+              ? playlistsTab(keep)
+              : songsTab(keep);
     }
   }
 
@@ -658,8 +694,20 @@ export function mountListening() {
       });
     }
   };
+  let seenTracks = store.tracksVersion;
+  let seenLibrary = store.libraryVersion;
   store.on("tracks", () => {
     playlistIds.clear();
+    const soundOnly = store.tracksVersion !== seenTracks && store.libraryVersion === seenLibrary;
+    seenTracks = store.tracksVersion;
+    seenLibrary = store.libraryVersion;
+    if (soundOnly) {
+      if (page.kind === "playlist") {
+        const id = page.id;
+        if (store.playlists.find((p) => p.id === id)?.kind === "smart") changed();
+      }
+      return;
+    }
     if (mode() === "listening" && !dirty && !redraw && stamp() === drawn && current.grid) return current.grid.repaint();
     changed();
   });
@@ -671,7 +719,11 @@ export function mountListening() {
   store.on("settings", changed);
   store.on("mode", () => {
     playlistIds.clear();
-    if (mode() === "listening" && dirty) draw();
+    if (mode() === "listening" && dirty) {
+      const top = dirtyTop;
+      dirtyTop = undefined;
+      draw(top);
+    }
   });
   let lastId: number | null = null;
   store.on("tick", () => {

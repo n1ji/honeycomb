@@ -18,7 +18,10 @@ export function cover(artId: number | null, name: string, lazy = true): HTMLElem
     img.addEventListener("load", () => img.classList.add("ready"));
     img.addEventListener("error", () => img.remove());
     if (lazy) img.dataset.src = artUrl(artId);
-    else img.src = artUrl(artId);
+    else {
+      img.src = artUrl(artId);
+      if (img.complete && img.naturalWidth) img.classList.add("ready", "instant");
+    }
     box.append(img);
   }
   return box;

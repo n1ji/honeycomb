@@ -197,7 +197,7 @@ function follow() {
       const same = t && t.bpm === bpm && t.grit === grit && t.punch === punch && t.density === density;
       return t && !same ? [{ ...t, bpm, grit, punch, density }] : [];
     });
-    if (changed.length) store.updateTracks(changed);
+    if (changed.length) store.updateTracks(changed, true);
     each("analysis", { progress });
   });
   void listen<{ trackId: number }>("player-now-playing", (e) => {

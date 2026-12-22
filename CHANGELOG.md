@@ -20,6 +20,7 @@ and uses it as the GitHub release notes.
 - Pressing Play (or Space) with an empty queue now starts the list you're looking at, from the selected song if there is one.
 - Server playlists behave better now: syncing keeps songs that are only on your computer, very long playlists get through instead of getting stuck, and Honeycomb tells you if the server refuses a change. Playlists the server doesn't let you change now show a small lock and no longer take songs.
 - A handful of small visual fixes: song list columns line up with their headers and scroll sideways in narrow windows, long playlist menus stay on screen, and color pickers and empty stars are easier to see.
+- Scrolling in Listening mode no longer stops when the library updates in the background.
 
 ## 0.3.0, 2026-11-30
 
