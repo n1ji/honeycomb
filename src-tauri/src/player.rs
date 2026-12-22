@@ -95,6 +95,10 @@ pub enum Repeat {
 pub enum Cmd {
     /// Replace the queue and start at `index`.
     Load(Vec<QItem>, usize),
+    /// Replace the queue and start at `index` and `pos` seconds.
+    LoadAt(Vec<QItem>, usize, f64),
+    /// The app is closing: note the playing queue for the server, then answer.
+    Closing(Sender<()>),
     Toggle,
     Play,
     Pause,
@@ -203,6 +207,16 @@ struct Listen {
     scrobbled: bool,
 }
 
+/// State tracked for saving the play queue back to a music server.
+#[derive(Default)]
+struct QueueSync {
+    has_played: bool,
+    track_uid: Option<u64>,
+    saved_track: bool,
+    playing_since_save: f64,
+    last_play_tick: Option<Instant>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Played {
@@ -280,6 +294,7 @@ struct Engine<R: Runtime> {
     /// (queue item uid, what `kaseki::probe` found in its file).
     probed: Option<(u64, Option<kaseki::SourceInfo>)>,
     last_signal: Option<Signal>,
+    queue_sync: QueueSync,
 }
 
 impl<R: Runtime> Engine<R> {
@@ -322,6 +337,7 @@ impl<R: Runtime> Engine<R> {
             ending: None,
             probed: None,
             last_signal: None,
+            queue_sync: QueueSync::default(),
         }
     }
 
@@ -379,9 +395,11 @@ impl<R: Runtime> Engine<R> {
         self.poll();
         match cmd {
             // These carry on skipping, or replace the song anyway.
-            Cmd::Next | Cmd::Prev | Cmd::Volume(_) | Cmd::Eq(_) | Cmd::Emit | Cmd::Enqueue(..) | Cmd::Load(..) | Cmd::Jump(_) | Cmd::Clear => {}
+            Cmd::Next | Cmd::Prev | Cmd::Volume(_) | Cmd::Eq(_) | Cmd::Emit | Cmd::Enqueue(..) | Cmd::Load(..) | Cmd::LoadAt(..) | Cmd::Closing(_) | Cmd::Jump(_) | Cmd::Clear => {}
             _ => self.land(),
         }
+        let was_playing = self.active && !self.paused;
+        let mut queue_changed = false;
         match cmd {
             Cmd::Load(items, index) => {
                 self.note_ending("replaced");
@@ -392,6 +410,24 @@ impl<R: Runtime> Engine<R> {
                 } else {
                     self.stop();
                 }
+            }
+            Cmd::LoadAt(items, index, pos) => {
+                self.note_ending("replaced");
+                self.unshuffled = None;
+                self.queue = self.stamp(items);
+                if index < self.queue.len() {
+                    self.restart_at(index, pos, false);
+                } else {
+                    self.stop();
+                }
+            }
+            // While paused, another device may have saved a newer queue.
+            Cmd::Closing(done) => {
+                if was_playing {
+                    self.schedule_queue_save(false);
+                }
+                let _ = done.send(());
+                return;
             }
             Cmd::Toggle => {
                 if !self.active {
@@ -474,10 +510,16 @@ impl<R: Runtime> Engine<R> {
                     }
                 }
             }
-            Cmd::Shuffle(on) => self.set_shuffle(on),
+            Cmd::Shuffle(on) => {
+                self.set_shuffle(on);
+                queue_changed = true;
+            }
             Cmd::Repeat(r) => self.repeat = r,
             Cmd::Enqueue(items, next) => {
                 let items = self.stamp(items);
+                if !items.is_empty() {
+                    queue_changed = true;
+                }
                 if let Some(orig) = &mut self.unshuffled {
                     orig.extend(items.iter().cloned());
                 }
@@ -508,6 +550,9 @@ impl<R: Runtime> Engine<R> {
                     if i < self.queue.len() {
                         removed_uids.push(self.queue.remove(i).uid);
                     }
+                }
+                if !removed_uids.is_empty() {
+                    queue_changed = true;
                 }
                 if let Some(orig) = &mut self.unshuffled {
                     orig.retain(|q| !removed_uids.contains(&q.uid));
@@ -541,6 +586,9 @@ impl<R: Runtime> Engine<R> {
                             removed_uids.push(self.queue.remove(i).uid);
                         }
                     }
+                    if !removed_uids.is_empty() {
+                        queue_changed = true;
+                    }
                     if let Some(orig) = &mut self.unshuffled {
                         orig.retain(|q| !removed_uids.contains(&q.uid));
                     }
@@ -553,15 +601,21 @@ impl<R: Runtime> Engine<R> {
                 let current_uid = self.current.map(|c| self.queue[c].uid);
                 move_items(&mut self.queue, &idxs, to);
                 self.current = current_uid.and_then(|u| self.queue.iter().position(|q| q.uid == u));
+                queue_changed = true;
             }
             Cmd::Clear => {
                 self.note_ending("stopped");
                 self.queue.clear();
                 self.unshuffled = None;
                 self.stop();
+                self.reset_queue_sync();
             }
             // The window asking for everything, e.g. after a reload.
             Cmd::Emit => self.sent_ids.clear(),
+        }
+        let paused_now = was_playing && self.active && self.paused;
+        if paused_now || queue_changed {
+            self.schedule_queue_save(true);
         }
         self.fix_preload();
         self.emit_queue();
@@ -582,7 +636,12 @@ impl<R: Runtime> Engine<R> {
     fn resume_play(&mut self) {
         match (self.suspended, self.current) {
             (Some(pos), Some(cur)) => self.restart_at(cur, pos, false),
-            _ => self.set_paused(false),
+            _ => {
+                self.set_paused(false);
+                if self.active {
+                    self.queue_sync.has_played = true;
+                }
+            }
         }
     }
 
@@ -640,6 +699,9 @@ impl<R: Runtime> Engine<R> {
                     self.suspended = None;
                     self.resume = None;
                     self.set_paused(paused);
+                    if !paused {
+                        self.queue_sync.has_played = true;
+                    }
                     let uid = self.queue[i].uid;
                     let db = replay_gain(&self.queue[i].rg, self.rg_mode);
                     if self.rg_mode != RgMode::Off {
@@ -757,6 +819,7 @@ impl<R: Runtime> Engine<R> {
         } else {
             self.restart_at(cur, secs, self.paused);
         }
+        self.schedule_queue_save(true);
     }
 
     /// Take the decoder's new markers and follow playback across them:
@@ -900,13 +963,19 @@ impl<R: Runtime> Engine<R> {
             return;
         }
         let gone = failed || self.device.as_deref().is_some_and(|d| !kaseki::device_exists(d));
+        let was_paused = self.is_paused();
         let state = match self.current {
-            Some(cur) if self.active => Some((cur, self.position(), self.is_paused() || gone)),
+            Some(cur) if self.active => Some((cur, self.position(), was_paused || gone)),
             _ => None,
         };
         self.close_output();
         match state {
-            Some((cur, pos, paused)) if cur < self.queue.len() => self.restart_at(cur, pos, paused),
+            Some((cur, pos, paused)) if cur < self.queue.len() => {
+                self.restart_at(cur, pos, paused);
+                if paused && !was_paused {
+                    self.schedule_queue_save(true);
+                }
+            }
             _ => {
                 self.active = false;
                 eprintln!("kaseki: audio output: default device is now {}", now.as_deref().unwrap_or("none"));
@@ -989,10 +1058,103 @@ impl<R: Runtime> Engine<R> {
             self.sync_media();
         }
         self.follow_listen();
+        self.follow_queue_sync();
         if self.landing.is_none() {
             self.follow_signal(force);
         }
         self.emit_tick(force);
+    }
+
+    fn reset_queue_sync(&mut self) {
+        self.queue_sync.track_uid = None;
+        self.queue_sync.saved_track = false;
+        self.queue_sync.playing_since_save = 0.0;
+        self.queue_sync.last_play_tick = None;
+        crate::queuesync::cancel();
+    }
+
+    fn schedule_queue_save(&mut self, debounce: bool) {
+        if !self.queue_sync.has_played || self.landing.is_some() {
+            return;
+        }
+        let Some(cur) = self.current else {
+            self.reset_queue_sync();
+            return;
+        };
+        let Some(q) = self.queue.get(cur) else {
+            self.reset_queue_sync();
+            return;
+        };
+        if !crate::mirror::is_remote(&q.path) {
+            crate::queuesync::cancel();
+            return;
+        }
+        self.queue_sync.track_uid = Some(q.uid);
+        self.queue_sync.saved_track = true;
+        self.queue_sync.playing_since_save = 0.0;
+        let playing = self.active && !self.paused && self.suspended.is_none();
+        let snap = crate::queuesync::Snapshot {
+            track_ids: self.queue.iter().map(|i| i.track_id).collect(),
+            current: cur,
+            position_secs: self.position(),
+            duration: q.duration,
+            playing,
+            taken_at: Instant::now(),
+        };
+        crate::queuesync::schedule(snap, debounce);
+    }
+
+    fn follow_queue_sync(&mut self) {
+        if self.landing.is_some() {
+            return;
+        }
+        let Some(cur) = self.current else {
+            if self.queue_sync.track_uid.is_some() {
+                self.reset_queue_sync();
+            }
+            return;
+        };
+        let Some(q) = self.queue.get(cur).cloned() else {
+            self.reset_queue_sync();
+            return;
+        };
+        let playing = self.active && !self.paused && self.suspended.is_none();
+        if playing {
+            self.queue_sync.has_played = true;
+        }
+        if self.queue_sync.track_uid != Some(q.uid) {
+            let prev = self.queue_sync.track_uid.replace(q.uid);
+            self.queue_sync.saved_track = false;
+            self.queue_sync.playing_since_save = 0.0;
+            self.queue_sync.last_play_tick = playing.then(Instant::now);
+            if !crate::mirror::is_remote(&q.path) {
+                crate::queuesync::cancel();
+                return;
+            }
+            if prev.is_some() && self.queue_sync.has_played {
+                self.schedule_queue_save(true);
+            }
+            return;
+        }
+        if !self.queue_sync.has_played || !crate::mirror::is_remote(&q.path) {
+            self.queue_sync.last_play_tick = None;
+            return;
+        }
+        if playing {
+            let now = Instant::now();
+            if let Some(prev_t) = self.queue_sync.last_play_tick {
+                self.queue_sync.playing_since_save += now.saturating_duration_since(prev_t).as_secs_f64().min(2.0);
+            }
+            self.queue_sync.last_play_tick = Some(now);
+            let heard = self.listen.as_ref().filter(|l| l.uid == q.uid).map_or(0.0, |l| l.heard);
+            if !self.queue_sync.saved_track && heard >= 10.0 {
+                self.schedule_queue_save(false);
+            } else if self.queue_sync.saved_track && self.queue_sync.playing_since_save >= 60.0 {
+                self.schedule_queue_save(false);
+            }
+        } else {
+            self.queue_sync.last_play_tick = None;
+        }
     }
 
     /// Send `player-signal` when the track or the output changes.

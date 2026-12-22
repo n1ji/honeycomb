@@ -6,6 +6,7 @@ import { openColumnsCustomizer, setLayoutSetting } from "./customize";
 import { dragFrom, saveSetting } from "./layout";
 import { MenuItem, openMenu, SEP } from "./menu";
 import { mode } from "./mode";
+import { renderQueueOffer } from "./queueoffer";
 import { coversControl, isCoversActive, onTrackViewChange, tracklistControl } from "./trackview";
 import { columnsMinWidth, columnTrack, ColTrack } from "./tracklistlib";
 
@@ -282,6 +283,7 @@ export function mountTrackList() {
   store.on("selection", schedule);
   store.on("tracks", schedule);
   store.on("queue", schedule);
+  store.on("remoteQueue", schedule);
   store.on("settings", () => {
     if (!isVisible()) {
       colsDirty = true;
@@ -452,13 +454,20 @@ function render() {
   const height = `${rows.length * rowH()}px`;
   if (spacer.style.height !== height) spacer.style.height = height;
   lastScrollTop = scroller.scrollTop;
-  empty.textContent = rows.length
-    ? ""
-    : store.tracks.size === 0
-      ? "Your library is empty. Open Settings (⚙) and add a music folder."
-      : store.search
-        ? "No tracks match your search."
-        : "Nothing here yet.";
+  if (rows.length) {
+    empty.replaceChildren();
+  } else if (store.view.kind === "queue" && !store.search && store.queue.trackIds.length === 0 && store.remoteQueue) {
+    const offer = renderQueueOffer(store.remoteQueue);
+    if (offer) empty.replaceChildren(offer);
+    else empty.textContent = "Nothing here yet.";
+  } else {
+    empty.textContent =
+      store.tracks.size === 0
+        ? "Your library is empty. Open Settings (⚙) and add a music folder."
+        : store.search
+          ? "No tracks match your search."
+          : "Nothing here yet.";
+  }
 
   const first = Math.max(0, Math.floor(scroller.scrollTop / rowH()) - OVERSCAN);
   const last = Math.min(rows.length, Math.ceil((scroller.scrollTop + scroller.clientHeight) / rowH()) + OVERSCAN);

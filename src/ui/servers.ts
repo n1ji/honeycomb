@@ -6,6 +6,7 @@ import { store } from "../store";
 import { fmtDate, h, toast } from "../util";
 import { run } from "./actions";
 import { button, modal } from "./dialogs";
+import { checkRemoteQueue } from "./queueoffer";
 
 /** Rows for the Settings → Library list; `refresh` redraws the list. */
 export async function serverRows(refresh: () => Promise<void>): Promise<HTMLElement[]> {
@@ -130,7 +131,7 @@ export function openAddServer(onAdded: () => void) {
   url.focus();
 }
 
-/** How servers' music plays (`serverStream`) and is kept offline (`serverOffline`). */
+/** How servers' music plays (`serverStream`), is kept offline (`serverOffline`) and syncs the queue (`queueSync`). */
 export function serverQuality(setSetting: (k: string, v: string) => Promise<void>): HTMLElement[] {
   const pick = (key: string, title: string, note: string) => {
     const sel = h("select", { class: "input" });
@@ -146,8 +147,18 @@ export function serverQuality(setSetting: (k: string, v: string) => Promise<void
     sel.addEventListener("change", () => run(() => setSetting(key, sel.value)));
     return h("label", { class: "field" }, h("span", {}, title), sel, h("span", { class: "muted" }, note));
   };
+  const queueSync = h("input", { type: "checkbox", checked: store.settings.queueSync !== "off" });
+  queueSync.addEventListener("change", () =>
+    run(async () => {
+      await setSetting("queueSync", queueSync.checked ? "on" : "off");
+      if (!queueSync.checked) store.setRemoteQueue(null);
+      else void checkRemoteQueue();
+    }),
+  );
   return [
     pick("serverStream", "Stream from servers", "Lower quality saves data away from home. The server converts the music, so changes between songs may not be gapless."),
     pick("serverOffline", "Keep offline as", "For albums kept offline and server songs synced to a folder or device (unless the sync converts them itself). Smaller copies fit more music; the server does the converting, and copies made before stay as they are."),
+    h("label", { class: "check" }, queueSync, "Remember my queue on my music server"),
+    h("p", { class: "muted" }, "Each server keeps one queue per user, so other apps signed in as the same user can see and replace it."),
   ];
 }

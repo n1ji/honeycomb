@@ -112,6 +112,17 @@ export interface QueueState {
   error: string | null;
 }
 
+export interface RemoteQueue {
+  sourceId: number;
+  sourceName: string;
+  trackIds: number[];
+  current: number;
+  /** Seconds into the current song. */
+  position: number;
+  changed: number | null;
+  changedBy: string | null;
+}
+
 /** What's playing and how it reaches the speakers (`player-signal`). */
 export interface Signal {
   trackId: number;
@@ -401,8 +412,10 @@ export const api = {
   /** Keep songs on this computer; with `albums`, their whole albums, including songs added later. */
   remotePin: (ids: number[], albums: boolean) => invoke<number>("remote_pin", { ids, albums }),
   remoteUnpin: (ids: number[]) => invoke<void>("remote_unpin", { ids }),
+  remoteQueue: () => invoke<RemoteQueue | null>("remote_queue"),
 
-  load: (trackIds: number[], index: number) => invoke<void>("player_load", { trackIds, index }),
+  load: (trackIds: number[], index: number, position?: number) =>
+    invoke<void>("player_load", position === undefined ? { trackIds, index } : { trackIds, index, position }),
   enqueue: (trackIds: number[], next: boolean) => invoke<void>("player_enqueue", { trackIds, next }),
   cmd: (cmd: string, value?: number) => invoke<void>("player_cmd", { cmd, value }),
   removeFromQueue: (indices: number[]) => invoke<void>("player_remove", { indices }),

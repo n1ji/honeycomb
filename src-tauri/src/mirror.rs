@@ -133,6 +133,7 @@ pub fn client(conn: &Connection, id: i64) -> Result<Client> {
     let has = |ext| extensions.split(',').any(|e| e.trim() == ext);
     c.form_post = has("formPost");
     c.song_lyrics = has("songLyrics");
+    c.index_based_queue = has("indexBasedQueue");
     if let Some(x) = CTX.get() {
         if let Ok(p12) = fs::read(x.data_dir.join("certs").join(format!("{id}.p12"))) {
             let pw = secrets::get(conn, &cert_key(id)).unwrap_or_default();
@@ -719,7 +720,7 @@ pub fn states(conn: &Connection) -> Result<(Vec<i64>, Vec<String>)> {
     Ok((ids, st))
 }
 
-fn remote_of(conn: &Connection, track_id: i64) -> Result<Option<(i64, String)>> {
+pub(crate) fn remote_of(conn: &Connection, track_id: i64) -> Result<Option<(i64, String)>> {
     Ok(conn
         .query_row("SELECT source_id, remote_id FROM remote_tracks WHERE track_id = ?1", [track_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?)
@@ -1886,6 +1887,20 @@ mod tests {
         conn.execute("UPDATE sources SET extensions = 'formPost, songLyrics ,apiKeyAuthentication' WHERE id = 1", []).unwrap();
         forget_client(1);
         assert!(client(&conn, 1).unwrap().song_lyrics);
+    }
+
+    #[test]
+    fn index_based_queue_extension_is_matched_exactly() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = library();
+        conn.execute("UPDATE sources SET extensions = 'indexBasedQueue2,myindexBasedQueue' WHERE id = 1", []).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        assert!(!client(&conn, 1).unwrap().index_based_queue);
+
+        conn.execute("UPDATE sources SET extensions = 'formPost, indexBasedQueue ,songLyrics' WHERE id = 1", []).unwrap();
+        forget_client(1);
+        assert!(client(&conn, 1).unwrap().index_based_queue);
     }
 
     #[test]

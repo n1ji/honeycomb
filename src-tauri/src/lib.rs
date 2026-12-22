@@ -12,6 +12,7 @@ mod models;
 mod net;
 mod player;
 mod plugins;
+mod queuesync;
 mod scanner;
 mod secrets;
 mod servers;
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -64,6 +65,33 @@ impl AppState {
             .into_iter()
             .map(|t| QItem { uid: 0, track_id: t.id, path: t.path, duration: t.duration, rg: t.rg })
             .collect())
+    }
+
+    fn queue_items_at(&self, ids: &[i64], index: usize, position: f64) -> CmdResult<(Vec<QItem>, usize, f64)> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare_cached(&format!("SELECT {} FROM tracks WHERE id = ?1", db::TRACK_COLS))
+            .map_err(err)?;
+        let mut items = Vec::with_capacity(ids.len());
+        let mut found = None;
+        let mut next = None;
+        for (i, id) in ids.iter().enumerate() {
+            if let Some(t) = stmt.query_row([id], db::row_to_track).optional().map_err(err)? {
+                let at = items.len();
+                items.push(QItem { uid: 0, track_id: t.id, path: t.path, duration: t.duration, rg: t.rg });
+                if i == index {
+                    found = Some(at);
+                } else if i > index && next.is_none() {
+                    next = Some(at);
+                }
+            }
+        }
+        let (idx, pos) = match (found, next) {
+            (Some(at), _) => (at, if position.is_finite() && position > 0.0 { position } else { 0.0 }),
+            (None, Some(at)) => (at, 0.0),
+            (None, None) => (0, 0.0),
+        };
+        Ok((items, idx, pos))
     }
 }
 
@@ -261,7 +289,11 @@ fn set_setting(state: State<AppState>, key: String, value: String) -> CmdResult<
     if key.starts_with("secret.") {
         return Err("not a setting the UI can change".into());
     }
-    db::set_setting(&state.conn(), &key, &value).map_err(err)
+    db::set_setting(&state.conn(), &key, &value).map_err(err)?;
+    if key == "queueSync" && value == "off" {
+        queuesync::cancel();
+    }
+    Ok(())
 }
 
 // ---------- playlists ----------
@@ -712,9 +744,17 @@ fn perf_log(line: String) {
 // ---------- player ----------
 
 #[tauri::command]
-fn player_load(state: State<AppState>, track_ids: Vec<i64>, index: usize) -> CmdResult<()> {
-    let items = state.queue_items(&track_ids)?;
-    state.player.send(Cmd::Load(items, index));
+fn player_load(state: State<AppState>, track_ids: Vec<i64>, index: usize, position: Option<f64>) -> CmdResult<()> {
+    match position {
+        Some(pos) => {
+            let (items, idx, pos) = state.queue_items_at(&track_ids, index, pos)?;
+            state.player.send(Cmd::LoadAt(items, idx, pos));
+        }
+        None => {
+            let items = state.queue_items(&track_ids)?;
+            state.player.send(Cmd::Load(items, index));
+        }
+    }
     Ok(())
 }
 
@@ -911,6 +951,7 @@ pub fn run() {
                 smoke::install_probes(&plugins_dir, &conn)?;
             }
             mirror::init(&db_path, &dir);
+            queuesync::init(db_path.clone());
             kaseki::set_opener(mirror::resolve);
             let test_library = std::env::var_os("HONEYCOMB_DATA_DIR").is_some() || smoke::folder().is_some();
             secrets::init(&app.config().identifier, test_library.then_some(dir.as_path()));
@@ -1012,9 +1053,18 @@ pub fn run() {
             servers::remote_states,
             servers::remote_pin,
             servers::remote_unpin,
+            queuesync::remote_queue,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.state::<AppState>().player.send(Cmd::Closing(tx));
+                let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
+                queuesync::flush_on_exit(std::time::Duration::from_secs(2));
+            }
+        });
 }
 
 #[cfg(test)]

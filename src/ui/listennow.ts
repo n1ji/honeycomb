@@ -6,6 +6,8 @@ import { run, setLoved, setRating } from "./actions";
 import { saveSetting } from "./layout";
 import { mountLyrics } from "./lyrics";
 import { openMenu, SEP } from "./menu";
+import { nowView } from "./mode";
+import { renderQueueOffer } from "./queueoffer";
 import { offlineMark } from "./tracklist";
 
 /** How many upcoming songs the Next Up list draws; the rest is a count. */
@@ -30,10 +32,13 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
   const tab = (key: string, label: string) =>
     h("button", { type: "button", class: "np-tab", "data-tab": key, onclick: () => run(() => showTab(key, true)) }, label);
   tabs.append(tab("lyrics", "Lyrics"), tab("next", "Next Up"));
+  let activeTab: "lyrics" | "next" = store.settings.npTab === "next" ? "next" : "lyrics";
   const showTab = async (key: string, save = false) => {
+    activeTab = key === "next" ? "next" : "lyrics";
     for (const b of tabs.querySelectorAll<HTMLElement>(".np-tab")) b.classList.toggle("active", b.dataset.tab === key);
     lyricsBox.style.display = key === "lyrics" ? "" : "none";
     queue.style.display = key === "next" ? "" : "none";
+    nowView.notify();
     if (save) await saveSetting("npTab", key);
   };
   const el = h(
@@ -119,15 +124,18 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
       });
       return row;
     });
+    const offer = !q.trackIds.length && store.remoteQueue ? renderQueueOffer(store.remoteQueue) : null;
     queue.replaceChildren(
-      ...(rows.length ? rows : [h("div", { class: "np-lyrics-msg muted" }, "Nothing else is queued.")]),
+      ...(rows.length ? rows : offer ? [offer] : [h("div", { class: "np-lyrics-msg muted" }, "Nothing else is queued.")]),
       ...(rest > NEXT_SHOWN ? [h("div", { class: "ln-queue-more muted" }, `and ${(rest - NEXT_SHOWN).toLocaleString()} more`)] : []),
     );
   };
 
   function close() {
+    if (!open) return;
     open = false;
     el.classList.remove("open");
+    nowView.notify();
   }
 
   let lastId: number | null = -1;
@@ -138,12 +146,14 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
     }
   });
   store.on("queue", render);
+  store.on("remoteQueue", render);
   store.on("tracks", render);
   store.on("mode", close);
   void showTab(store.settings.npTab === "next" ? "next" : "lyrics");
 
   return {
     isOpen: () => open,
+    isQueueVisible: () => open && activeTab === "next",
     close,
     toggle() {
       if (open) return close();
@@ -155,6 +165,7 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
       }
       el.classList.add("open");
       render();
+      nowView.notify();
     },
   };
 }

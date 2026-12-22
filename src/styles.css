@@ -3451,3 +3451,84 @@ input[type="range"].eq-slider {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- remote queue continue offer ---------- */
+
+.server-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.server-options:empty {
+  display: none;
+}
+
+.server-options p {
+  margin: 0;
+}
+
+.queue-offer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  text-align: left;
+  color: var(--text);
+}
+
+.queue-offer.compact {
+  margin-top: 8px;
+  padding: 10px 12px;
+}
+
+.tl-empty .queue-offer {
+  pointer-events: auto;
+  max-width: 340px;
+  margin: 0 auto;
+}
+
+.queue-offer-kicker {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queue-offer-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queue-offer-artist,
+.queue-offer-meta {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-offer-actions {
+  margin-top: 8px;
+}
+
+.pb-continue {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.pb-continue[hidden] {
+  display: none;
+}
+
+.pb-art-dim {
+  opacity: 0.65;
+}

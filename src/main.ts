@@ -10,6 +10,7 @@ import { mountNowPlaying, mountPlayerBar } from "./ui/playerbar";
 import { applyLayout, mountSplitters } from "./ui/layout";
 import { mountListening } from "./ui/listen";
 import { applyMode, mode, toggleMode } from "./ui/mode";
+import { checkRemoteQueue, mountRemoteQueueFocus } from "./ui/queueoffer";
 import { applyTheme, openSettings } from "./ui/settings";
 import { needsSetup, openSetup } from "./ui/setup";
 import { mountSidebar } from "./ui/sidebar";
@@ -60,6 +61,7 @@ async function main() {
 
   await listen<Tick>("player-tick", (e) => {
     store.tick = e.payload;
+    if (e.payload.trackId !== null && store.remoteQueue) store.setRemoteQueue(null);
     store.emit("tick");
   });
   await listen<Signal | null>("player-signal", (e) => {
@@ -148,6 +150,8 @@ async function main() {
   await store.loadTracks();
   const loaded = performance.now();
   await api.cmd("emit");
+  mountRemoteQueueFocus();
+  void checkRemoteQueue();
   await loadPlugins();
   void api.uiReady(store.tracks.size, pluginFailures());
   if (await perfEnabled()) void runBenchmark(mainStart, loaded);

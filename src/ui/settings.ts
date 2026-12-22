@@ -552,7 +552,7 @@ export async function openSettings() {
 
   // Library folders
   const folderList = h("ul", { class: "folders" });
-  const serverOptions = h("div");
+  const serverOptions = h("div", { class: "server-options" });
   const renderFolders = async () => {
     const folders = await api.getFolders();
     if (folders.join("\n") !== store.folders.join("\n")) {

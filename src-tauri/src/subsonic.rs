@@ -13,6 +13,10 @@ const CLIENT: &str = "Honeycomb";
 const MAX_ANSWER: u64 = 32 * 1024 * 1024;
 const PLAYLIST_CHUNK: usize = 200;
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const QUEUE_GET_MAX: usize = 200;
+pub const QUEUE_MAX: usize = 1000;
+const QUEUE_BEFORE: usize = 50;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Auth {
@@ -27,10 +31,11 @@ pub struct Client {
     pub auth: Auth,
     pub form_post: bool,
     pub song_lyrics: bool,
+    pub index_based_queue: bool,
     agent: ureq::Agent,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Song {
     pub id: String,
@@ -107,13 +112,48 @@ pub enum SongLyrics {
     Text(String),
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlayQueue {
+    /// 0-based index into `entry`, when known.
+    pub current_index: Option<usize>,
+    /// Song id from legacy `getPlayQueue`'s `current`, when present.
+    pub current_id: Option<String>,
+    pub position_ms: u64,
+    pub changed: Option<String>,
+    pub changed_by: Option<String>,
+    pub entry: Vec<Song>,
+}
+
+/// Keep the current song, up to 50 before it, and the ones after it, up to `limit` songs.
+pub fn trim_queue<T>(songs: &[T], current: usize, limit: usize) -> (&[T], usize) {
+    if songs.is_empty() || limit == 0 {
+        return (&[], 0);
+    }
+    let current = current.min(songs.len() - 1);
+    if songs.len() <= limit {
+        return (songs, current);
+    }
+    let before = QUEUE_BEFORE.min(limit - 1);
+    let start = current.saturating_sub(before);
+    let end = (start + limit).min(songs.len());
+    (&songs[start..end], current - start)
+}
+
 impl Client {
     pub fn new(base: &str, user: &str, auth: Auth) -> Client {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(60))
             .build();
-        Client { base: normalize_url(base), user: user.to_string(), auth, form_post: false, song_lyrics: false, agent }
+        Client {
+            base: normalize_url(base),
+            user: user.to_string(),
+            auth,
+            form_post: false,
+            song_lyrics: false,
+            index_based_queue: false,
+            agent,
+        }
     }
 
     /// Present a client certificate from a .p12 file on every request, for
@@ -160,6 +200,11 @@ impl Client {
     }
 
     fn call_post(&self, endpoint: &str, params: &[(&str, &str)]) -> Result<Value> {
+        self.call_post_with(endpoint, params, None)
+    }
+
+    fn call_post_with(&self, endpoint: &str, params: &[(&str, &str)], timeout: Option<Duration>) -> Result<Value> {
+        let started = std::time::Instant::now();
         let creds = match &self.auth {
             Auth::Password(pw) => {
                 let s = salt();
@@ -176,13 +221,25 @@ impl Client {
             _ => unreachable!(),
         }
         form.extend_from_slice(params);
-        let resp = self.agent.post(&format!("{}/rest/{endpoint}", self.final_base()?)).send_form(&form);
-        finish(endpoint, resp)
+        let base = self.final_base(timeout)?;
+        let mut req = self.agent.post(&format!("{base}/rest/{endpoint}"));
+        if let Some(t) = timeout {
+            let left = t.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                bail!("Can't reach the server: timed out");
+            }
+            req = req.timeout(left);
+        }
+        finish(endpoint, req.send_form(&form))
     }
 
     /// Where the server really answers: a redirect (http to https, say) would drop a form's body.
-    fn final_base(&self) -> Result<String> {
-        let resp = match self.request("ping").call() {
+    fn final_base(&self, timeout: Option<Duration>) -> Result<String> {
+        let mut req = self.request("ping");
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
+        let resp = match req.call() {
             Ok(resp) => resp,
             Err(e) => bail!(describe(&e)),
         };
@@ -407,6 +464,107 @@ impl Client {
         let inner = self.call_with("getLyrics", &params, Some(LYRICS_TIMEOUT))?;
         let legacy: Legacy = extract("getLyrics", inner, "lyrics")?;
         Ok(legacy.value.filter(|s| !s.trim().is_empty()).map(SongLyrics::Text))
+    }
+
+    pub fn save_play_queue(
+        &self,
+        ids: &[String],
+        current: usize,
+        position_ms: u64,
+        timeout: Option<Duration>,
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let limit = if self.form_post { QUEUE_MAX } else { QUEUE_GET_MAX };
+        let (songs, cur) = trim_queue(ids, current, limit);
+        let pos = position_ms.to_string();
+        let cur_idx = cur.to_string();
+        let mut params: Vec<(&str, &str)> = Vec::with_capacity(songs.len() + 2);
+        params.extend(songs.iter().map(|s| ("id", s.as_str())));
+        let endpoint = if self.index_based_queue {
+            params.push(("currentIndex", cur_idx.as_str()));
+            "savePlayQueueByIndex"
+        } else {
+            params.push(("current", songs[cur].as_str()));
+            "savePlayQueue"
+        };
+        params.push(("position", pos.as_str()));
+        let timeout = timeout.or(Some(QUEUE_TIMEOUT));
+        if self.form_post && songs.len() > QUEUE_GET_MAX {
+            self.call_post_with(endpoint, &params, timeout).map(drop)
+        } else {
+            self.call_with(endpoint, &params, timeout).map(drop)
+        }
+    }
+
+    pub fn get_play_queue(&self) -> Result<Option<PlayQueue>> {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase", default)]
+        struct WireQueue {
+            current: Option<Value>,
+            current_index: Option<Value>,
+            position: Option<Value>,
+            changed: Option<String>,
+            changed_by: Option<String>,
+            entry: Option<Vec<Song>>,
+        }
+        let (endpoint, key) = if self.index_based_queue {
+            ("getPlayQueueByIndex", "playQueueByIndex")
+        } else {
+            ("getPlayQueue", "playQueue")
+        };
+        let inner = self.call_with(endpoint, &[], Some(QUEUE_TIMEOUT))?;
+        let Some(raw) = inner.get(key).filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let wire: WireQueue = serde_json::from_value(raw.clone()).with_context(|| format!("{endpoint}: unexpected {key}"))?;
+        let entry = wire.entry.unwrap_or_default();
+        if entry.is_empty() {
+            return Ok(None);
+        }
+        let (current_index, current_id) = if self.index_based_queue {
+            (value_as_usize(wire.current_index), None)
+        } else {
+            let cid = value_as_id(wire.current);
+            let idx = cid.as_deref().and_then(|id| entry.iter().position(|s| s.id == id));
+            (idx, cid)
+        };
+        Ok(Some(PlayQueue {
+            current_index,
+            current_id,
+            position_ms: value_as_u64(wire.position),
+            changed: wire.changed.filter(|s| !s.is_empty()),
+            changed_by: wire.changed_by.filter(|s| !s.is_empty()),
+            entry,
+        }))
+    }
+}
+
+fn value_as_id(v: Option<Value>) -> Option<String> {
+    match v {
+        Some(Value::String(s)) if !s.is_empty() => Some(s),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn value_as_usize(v: Option<Value>) -> Option<usize> {
+    match v {
+        Some(Value::Number(n)) => n.as_u64().and_then(|u| usize::try_from(u).ok()),
+        Some(Value::String(s)) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn value_as_u64(v: Option<Value>) -> u64 {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.parse().unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -954,5 +1112,175 @@ pub(crate) mod tests {
 
         assert_eq!(c.lyrics("s1", "Ann", "Blank").unwrap(), None);
         assert_eq!(c.lyrics("s1", "Ann", "Missing").unwrap(), None);
+    }
+
+    #[test]
+    fn play_queue_save_and_load_by_index() {
+        let (url, log) = fake_requests(Arc::new(|ep, _| match ep {
+            "getPlayQueueByIndex" => (
+                200,
+                ok(r#""playQueueByIndex":{"currentIndex":1,"position":151000,"changed":"2026-12-20T10:00:00Z","changedBy":"Navidrome","entry":[{"id":"s1","title":"One"},{"id":"s2","title":"Two"},{"id":"s1","title":"One"}]}"#),
+            ),
+            _ => (200, ok("")),
+        }));
+        let mut c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        c.index_based_queue = true;
+
+        let ids: Vec<String> = ["s1", "s2", "s1"].into_iter().map(String::from).collect();
+        c.save_play_queue(&ids, 2, 151_000, None).unwrap();
+        {
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!((log[0].method.as_str(), log[0].endpoint.as_str()), ("GET", "savePlayQueueByIndex"));
+            assert_eq!(log[0].params["id"], ids);
+            assert_eq!(log[0].params["currentIndex"], ["2"]);
+            assert_eq!(log[0].params["position"], ["151000"]);
+            assert!(!log[0].params.contains_key("current"));
+        }
+
+        let pq = c.get_play_queue().unwrap().unwrap();
+        assert_eq!(pq.current_index, Some(1));
+        assert_eq!(pq.current_id, None);
+        assert_eq!(pq.position_ms, 151_000);
+        assert_eq!(pq.changed.as_deref(), Some("2026-12-20T10:00:00Z"));
+        assert_eq!(pq.changed_by.as_deref(), Some("Navidrome"));
+        assert_eq!(pq.entry.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2", "s1"]);
+        assert_eq!(log.lock().unwrap().last().unwrap().endpoint, "getPlayQueueByIndex");
+    }
+
+    #[test]
+    fn play_queue_save_and_load_legacy_with_string_and_number_current() {
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let m2 = mode.clone();
+        let (url, log) = fake_requests(Arc::new(move |ep, _| match ep {
+            "getPlayQueue" => match m2.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => (
+                    200,
+                    ok(r#""playQueue":{"current":"s2","position":42000,"changed":"2026-12-20T10:00:00Z","changedBy":"Symfonium","entry":[{"id":"s1"},{"id":"s2"}]}"#),
+                ),
+                _ => (
+                    200,
+                    ok(r#""playQueue":{"current":42,"position":12500,"entry":[{"id":"41"},{"id":"42"}]}"#),
+                ),
+            },
+            _ => (200, ok("")),
+        }));
+        let c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        assert!(!c.index_based_queue);
+
+        let ids: Vec<String> = ["s1", "s2"].into_iter().map(String::from).collect();
+        c.save_play_queue(&ids, 1, 42_000, None).unwrap();
+        {
+            let log = log.lock().unwrap();
+            assert_eq!((log[0].method.as_str(), log[0].endpoint.as_str()), ("GET", "savePlayQueue"));
+            assert_eq!(log[0].params["id"], ids);
+            assert_eq!(log[0].params["current"], ["s2"]);
+            assert_eq!(log[0].params["position"], ["42000"]);
+            assert!(!log[0].params.contains_key("currentIndex"));
+        }
+
+        let pq = c.get_play_queue().unwrap().unwrap();
+        assert_eq!(pq.current_id.as_deref(), Some("s2"));
+        assert_eq!(pq.current_index, Some(1));
+        assert_eq!(pq.position_ms, 42_000);
+        assert_eq!(pq.changed_by.as_deref(), Some("Symfonium"));
+
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let pq = c.get_play_queue().unwrap().unwrap();
+        assert_eq!(pq.current_id.as_deref(), Some("42"));
+        assert_eq!(pq.current_index, Some(1));
+        assert_eq!(pq.position_ms, 12_500);
+        assert_eq!(pq.changed, None);
+        assert_eq!(pq.changed_by, None);
+    }
+
+    #[test]
+    fn play_queue_handles_missing_fields_and_empty_responses() {
+        let step = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let s2 = step.clone();
+        let (url, _) = fake(Arc::new(move |_, _| match s2.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => (200, ok("")),
+            1 => (200, ok(r#""playQueue":{}"#)),
+            2 => (200, ok(r#""playQueue":{"entry":[]}"#)),
+            3 => (200, ok(r#""playQueue":{"entry":null}"#)),
+            4 => (200, ok(r#""playQueue":{"entry":[{"id":"s1"}]}"#)),
+            5 => (200, ok(r#""playQueueByIndex":{}"#)),
+            _ => (200, ok(r#""playQueueByIndex":{"entry":[{"id":"s1"}]}"#)),
+        }));
+        let mut c = Client::new(&url, "ann", Auth::Password("pw".into()));
+
+        for n in 0..=3 {
+            step.store(n, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(c.get_play_queue().unwrap(), None, "case {n}");
+        }
+        step.store(4, std::sync::atomic::Ordering::SeqCst);
+        let pq = c.get_play_queue().unwrap().unwrap();
+        assert_eq!((pq.current_index, pq.current_id.as_deref(), pq.position_ms, pq.changed.as_deref(), pq.changed_by.as_deref()), (None, None, 0, None, None));
+        assert_eq!(pq.entry.len(), 1);
+
+        c.index_based_queue = true;
+        step.store(5, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(c.get_play_queue().unwrap(), None);
+
+        step.store(6, std::sync::atomic::Ordering::SeqCst);
+        let pq = c.get_play_queue().unwrap().unwrap();
+        assert_eq!((pq.current_index, pq.position_ms, pq.changed, pq.changed_by), (None, 0, None, None));
+        assert_eq!(pq.entry[0].id, "s1");
+    }
+
+    #[test]
+    fn long_play_queue_trims_around_current_and_uses_form_post() {
+        let all: Vec<usize> = (0..1500).collect();
+        let (slice, idx) = trim_queue(&all, 120, QUEUE_MAX);
+        assert_eq!((slice.len(), slice[0], *slice.last().unwrap(), idx, slice[idx]), (1000, 70, 1069, 50, 120));
+        let (slice, idx) = trim_queue(&all, 10, QUEUE_MAX);
+        assert_eq!((slice.len(), slice[0], idx, slice[idx]), (1000, 0, 10, 10));
+        let (slice, idx) = trim_queue(&all, 1480, QUEUE_MAX);
+        assert_eq!((slice.len(), slice[0], *slice.last().unwrap(), idx, slice[idx]), (70, 1430, 1499, 50, 1480));
+        let (slice, idx) = trim_queue(&all[..200], 150, QUEUE_GET_MAX);
+        assert_eq!((slice.len(), slice[0], idx, slice[idx]), (200, 0, 150, 150));
+
+        let (url, log) = fake_requests(Arc::new(|_, _| (200, ok(""))));
+        let songs: Vec<String> = (0..1200).map(|i| format!("s{i}")).collect();
+
+        // With formPost + indexBasedQueue: POST with 1,000 songs around index 100 -> currentIndex 50.
+        let mut c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        c.form_post = true;
+        c.index_based_queue = true;
+        c.save_play_queue(&songs, 100, 9000, None).unwrap();
+        {
+            let log = log.lock().unwrap();
+            let req = log.last().unwrap();
+            assert_eq!((req.method.as_str(), req.endpoint.as_str(), &req.query), ("POST", "savePlayQueueByIndex", &None));
+            assert_eq!(req.params["id"].len(), 1000);
+            assert_eq!((req.params["id"][0].as_str(), req.params["id"][50].as_str(), req.params["id"][999].as_str()), ("s50", "s100", "s1049"));
+            assert_eq!(req.params["currentIndex"], ["50"]);
+            assert_eq!(req.params["position"], ["9000"]);
+        }
+
+        // Without formPost: GET capped at 200 songs around index 80 -> currentIndex 50 (s30..s230).
+        log.lock().unwrap().clear();
+        c.form_post = false;
+        c.save_play_queue(&songs[..300], 80, 5000, None).unwrap();
+        {
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!((log[0].method.as_str(), log[0].endpoint.as_str()), ("GET", "savePlayQueueByIndex"));
+            assert_eq!(log[0].params["id"].len(), 200);
+            assert_eq!((log[0].params["id"][0].as_str(), log[0].params["id"][50].as_str(), log[0].params["id"][199].as_str()), ("s30", "s80", "s229"));
+            assert_eq!(log[0].params["currentIndex"], ["50"]);
+        }
+
+        // Without formPost and without indexBasedQueue: GET capped at 200 songs with current = "s80".
+        log.lock().unwrap().clear();
+        c.index_based_queue = false;
+        c.save_play_queue(&songs[..300], 80, 5000, None).unwrap();
+        {
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!((log[0].method.as_str(), log[0].endpoint.as_str()), ("GET", "savePlayQueue"));
+            assert_eq!(log[0].params["id"].len(), 200);
+            assert_eq!(log[0].params["current"], ["s80"]);
+        }
     }
 }

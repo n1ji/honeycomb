@@ -21,8 +21,19 @@ export async function setMode(m: Mode) {
 
 export const toggleMode = () => setMode(mode() === "listening" ? "advanced" : "listening");
 
+const nowListeners = new Set<() => void>();
+
 /** Filled in by Listening mode, so the player bar can open its Now Playing view. */
-export const nowView = { toggle: () => {} };
+export const nowView = {
+  toggle: () => {},
+  isQueueVisible: (): boolean => false,
+  onState: (fn: () => void) => {
+    nowListeners.add(fn);
+  },
+  notify: () => {
+    nowListeners.forEach((fn) => fn());
+  },
+};
 
 /** Filled in by Listening mode, so Play with an empty queue can start the page on screen. */
 export const listenView = { pageIds: async (): Promise<number[]> => [] };

@@ -1,4 +1,4 @@
-import { api, Playlist, QueueState, RemoteState, Server, Signal, Tick, Track } from "./api";
+import { api, Playlist, QueueState, RemoteQueue, RemoteState, Server, Signal, Tick, Track } from "./api";
 import { artistOf, collator } from "./track";
 
 export { artistOf, collator };
@@ -19,7 +19,7 @@ export interface Filters {
 /** One value per pane, as the sidebar's artist/album/genre shortcuts use. */
 export type GroupFilter = Partial<Record<keyof Filters, string>>;
 
-type Topic = "tracks" | "view" | "filter" | "jump" | "visible" | "selection" | "playlists" | "queue" | "tick" | "signal" | "settings" | "mode";
+type Topic = "tracks" | "view" | "filter" | "jump" | "visible" | "selection" | "playlists" | "queue" | "remoteQueue" | "tick" | "signal" | "settings" | "mode";
 
 const REMOTE = "subsonic://";
 
@@ -69,6 +69,7 @@ class Store {
   private cache: SortCache | null = null;
 
   queue: QueueState = { trackIds: [], current: null, shuffle: false, repeat: "off", volume: 0.8, error: null };
+  remoteQueue: RemoteQueue | null = null;
   tick: Tick = { trackId: null, position: 0, duration: 0, playing: false };
   signal: Signal | null = null;
 
@@ -357,9 +358,19 @@ class Store {
 
   // ---------- player ----------
 
+  setRemoteQueue(q: RemoteQueue | null) {
+    if (this.remoteQueue === q) return;
+    this.remoteQueue = q;
+    this.emit("remoteQueue");
+  }
+
   setQueue(q: Omit<QueueState, "trackIds"> & { trackIds?: number[] }) {
     const listChanged = q.trackIds !== undefined;
     this.queue = { ...q, trackIds: q.trackIds ?? this.queue.trackIds };
+    if (this.remoteQueue && (this.queue.trackIds.length > 0 || this.queue.current !== null)) {
+      this.remoteQueue = null;
+      this.emit("remoteQueue");
+    }
     this.emit("queue");
     if (listChanged && this.view.kind === "queue") {
       this.viewIds = this.queue.trackIds;

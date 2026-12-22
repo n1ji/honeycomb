@@ -92,6 +92,7 @@ export function mountListening() {
     thumb: (t) => library().byKey.get(albumKey(t))?.artId ?? (t.hasArt ? t.id : null),
   });
   nowView.toggle = now.toggle;
+  nowView.isQueueVisible = now.isQueueVisible;
   listenView.pageIds = async () => {
     if (dirty || redraw) {
       const top = dirtyTop;

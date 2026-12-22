@@ -11,6 +11,7 @@ import { revealPlaying } from "./tracklist";
 import { openMenu } from "./menu";
 import { mode, nowView } from "./mode";
 import { mountQualityBadge } from "./quality";
+import { continueRemoteQueue, queueOfferMeta, queueOfferTrack, renderQueueOffer } from "./queueoffer";
 
 /** Transport buttons, in their default order. `layout.pbButtons` picks which show and where. */
 export const PB_BUTTONS = [
@@ -91,11 +92,27 @@ export function mountPlayerBar() {
     repeat: repeatBtn,
   };
   const controls = h("div", { class: "pb-controls" });
+  const continueBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn pb-continue",
+      hidden: true,
+      onclick: (e: Event) => {
+        e.stopPropagation();
+        continueBtn.disabled = true;
+        void run(continueRemoteQueue).finally(() => {
+          continueBtn.disabled = false;
+        });
+      },
+    },
+    "Continue",
+  );
   const left = h(
     "div",
     { class: "pb-left", title: "Show playing track", onclick: () => (mode() === "listening" ? nowView.toggle() : revealPlaying()) },
     art,
-    h("div", { class: "pb-meta" }, h("div", { class: "pb-title-row" }, title, mountQualityBadge()), artist),
+    h("div", { class: "pb-meta" }, h("div", { class: "pb-title-row" }, title, mountQualityBadge(), continueBtn), artist),
   );
   const seekRow = h("div", { class: "pb-seek" }, pos, seek, dur);
   const right = h("div", { class: "pb-right" }, volIcon, volume);
@@ -176,16 +193,41 @@ export function mountPlayerBar() {
 
   const renderTrack = () => {
     const t = store.nowPlaying;
-    title.textContent = t?.title ?? "Not playing";
-    artist.textContent = t ? [t.artist, t.album].filter(Boolean).join(" — ") : "";
-    setArt(art, t);
+    const offer =
+      !t && !store.queue.trackIds.length && mode() === "listening" && !nowView.isQueueVisible() && store.remoteQueue
+        ? store.remoteQueue
+        : null;
+    const offerTrack = offer ? queueOfferTrack(offer) : undefined;
+    if (offer && offerTrack) {
+      title.textContent = offerTrack.title || "Unknown title";
+      artist.textContent = [offerTrack.artist, queueOfferMeta(offer)].filter(Boolean).join(" · ");
+      title.classList.add("muted");
+      art.classList.add("pb-art-dim");
+      setArt(art, offerTrack);
+      continueBtn.hidden = false;
+      left.title = "Open Next Up";
+    } else {
+      title.textContent = t?.title ?? "Not playing";
+      artist.textContent = t ? [t.artist, t.album].filter(Boolean).join(" — ") : "";
+      title.classList.remove("muted");
+      art.classList.remove("pb-art-dim");
+      setArt(art, t);
+      continueBtn.hidden = true;
+      left.title = "Show playing track";
+    }
     document.title = t ? `${t.title} — ${t.artist} · Honeycomb` : "Honeycomb";
   };
 
   store.on("tick", renderTick);
-  store.on("queue", renderQueueState);
+  store.on("queue", () => {
+    renderQueueState();
+    renderTrack();
+  });
   store.on("tracks", renderTrack);
+  store.on("remoteQueue", renderTrack);
+  store.on("mode", renderTrack);
   store.on("settings", renderLayout);
+  nowView.onState(renderTrack);
   renderLayout();
   renderQueueState();
   renderTrack();
@@ -243,6 +285,7 @@ export function mountNowPlaying() {
     const q = store.queue;
     const start = q.current === null ? 0 : q.current + 1;
     const next = q.trackIds.slice(start, start + 12);
+    const offer = !q.trackIds.length && store.remoteQueue ? renderQueueOffer(store.remoteQueue, true) : null;
     upNext.replaceChildren(
       ...(next.length
         ? next.map((id, i) => {
@@ -254,7 +297,9 @@ export function mountNowPlaying() {
               h("span", { class: "np-next-artist muted" }, nt?.artist ?? ""),
             );
           })
-        : [h("div", { class: "muted" }, "End of queue")]),
+        : offer
+          ? [offer]
+          : [h("div", { class: "muted" }, "End of queue")]),
     );
   };
 
@@ -266,6 +311,7 @@ export function mountNowPlaying() {
     }
   });
   store.on("queue", render);
+  store.on("remoteQueue", render);
   store.on("tracks", render);
   store.on("settings", render);
   render();
