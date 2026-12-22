@@ -1,4 +1,5 @@
 import { h } from "../util";
+import { positionSubmenu, SUBMENU_MARGIN } from "./menulib";
 
 export interface MenuItem {
   label: string;
@@ -32,16 +33,36 @@ function build(items: MenuItem[]): HTMLElement {
       el.append(h("div", { class: "menu-sep" }));
       continue;
     }
-    const row = h("div", { class: `menu-item${it.disabled ? " disabled" : ""}${it.submenu ? " has-sub" : ""}` }, it.label);
+    const label = h("span", { class: "menu-label" }, it.label);
+    const row = h("div", { class: `menu-item${it.disabled ? " disabled" : ""}${it.submenu ? " has-sub" : ""}` }, label);
+    row.addEventListener("mouseenter", () => {
+      if (label.scrollWidth > label.clientWidth) label.title = it.label;
+      else label.removeAttribute("title");
+    });
     if (it.submenu) {
       const sub = build(it.submenu);
       sub.classList.add("submenu");
       row.append(sub);
       row.addEventListener("mouseenter", () => {
-        // Flip the submenu left if it would run off-screen.
-        const r = row.getBoundingClientRect();
-        sub.style.left = r.right + 180 > window.innerWidth ? "auto" : "100%";
-        sub.style.right = r.right + 180 > window.innerWidth ? "100%" : "auto";
+        const hidden = sub.offsetWidth === 0;
+        if (hidden) sub.style.display = "block";
+        const width = sub.offsetWidth;
+        const height = sub.offsetHeight;
+        if (hidden) sub.style.display = "";
+        const pos = positionSubmenu(
+          row.getBoundingClientRect(),
+          { width, height },
+          { width: window.innerWidth, height: window.innerHeight },
+        );
+        if (pos.clampedX) {
+          sub.style.left = `${pos.left}px`;
+          sub.style.right = "auto";
+        } else {
+          sub.style.left = pos.flipped ? "auto" : "100%";
+          sub.style.right = pos.flipped ? "100%" : "auto";
+        }
+        sub.style.top = `${pos.top}px`;
+        sub.style.transformOrigin = pos.flipped ? "top right" : "top left";
       });
     } else if (!it.disabled && it.action) {
       const action = it.action;
@@ -59,8 +80,9 @@ export function openMenu(x: number, y: number, items: MenuItem[]) {
   closeMenu();
   const el = build(items);
   document.body.append(el);
-  const r = el.getBoundingClientRect();
-  el.style.left = `${Math.min(x, window.innerWidth - r.width - 4)}px`;
-  el.style.top = `${Math.min(y, window.innerHeight - r.height - 4)}px`;
+  const width = el.offsetWidth;
+  const height = el.offsetHeight;
+  el.style.left = `${Math.max(SUBMENU_MARGIN, Math.min(x, window.innerWidth - width - SUBMENU_MARGIN))}px`;
+  el.style.top = `${Math.max(SUBMENU_MARGIN, Math.min(y, window.innerHeight - height - SUBMENU_MARGIN))}px`;
   current = el;
 }

@@ -7,17 +7,14 @@ import { dragFrom, saveSetting } from "./layout";
 import { MenuItem, openMenu, SEP } from "./menu";
 import { mode } from "./mode";
 import { coversControl, isCoversActive, onTrackViewChange, tracklistControl } from "./trackview";
+import { columnsMinWidth, columnTrack, ColTrack } from "./tracklistlib";
 
 const rowH = () => (store.settings.density === "compact" ? 22 : 26);
 const OVERSCAN = 8;
 
-interface Col {
+interface Col extends ColTrack {
   key: SortKey;
   label: string;
-  /** Fixed width; columns without one stretch (`grow`) and shrink down to `min` pixels. */
-  width?: string;
-  min?: number;
-  grow?: number;
   /** Name in menus when the header label is too short to say what it is. */
   menuLabel?: string;
   cls?: string;
@@ -33,7 +30,7 @@ export const COLS: Col[] = [
   { key: "year", label: "Year", width: "52px", cls: "num", render: (t) => (t.year ? String(t.year) : "") },
   { key: "genre", label: "Genre", min: 44, grow: 0.7 },
   { key: "duration", label: "Time", width: "56px", cls: "num", render: (t) => fmtTime(t.duration) },
-  { key: "loved", label: "♥\uFE0E", menuLabel: "Loved", width: "32px" },
+  { key: "loved", label: "♥\uFE0E", menuLabel: "Loved", width: "32px", cls: "loved" },
   { key: "rating", label: "Rating", width: "90px" },
   { key: "playCount", label: "Plays", width: "50px", cls: "num", render: (t) => (t.playCount ? String(t.playCount) : "") },
   { key: "albumArtist", label: "Album Artist", min: 60, grow: 1.2 },
@@ -84,16 +81,12 @@ function colWidths(): Record<string, number> {
   }
 }
 
-/** A column's grid track. A resized stretchy column keeps its width but still shrinks in narrow windows. */
-function track(c: Col, saved: number | undefined): string {
-  if (c.width) return saved ? `${saved}px` : c.width;
-  return `minmax(${c.min}px, ${saved ? `${saved}px` : `${c.grow}fr`})`;
-}
-
-/** Header and rows share one grid template through a CSS variable. */
+/** Header and rows share one grid template and minimum width through CSS variables. */
 function applyColumns(widths = colWidths()) {
-  const template = shown().map((c) => track(c, widths[c.key])).join(" ");
-  $("#tracklist").style.setProperty("--tl-cols", template);
+  const cols = shown();
+  const root = $("#tracklist");
+  root.style.setProperty("--tl-cols", cols.map((c) => columnTrack(c, widths[c.key])).join(" "));
+  root.style.setProperty("--tl-min", `${columnsMinWidth(cols, widths)}px`);
 }
 
 let scroller: HTMLElement;
@@ -107,6 +100,12 @@ let pendingReset = false;
 let headerDirty = false;
 let colsDirty = false;
 let savedScrollTop = 0;
+let lastScrollTop = -1;
+let lastScrollLeft = 0;
+let lastSb = -1;
+let lastHPad = -1;
+/** Extra bottom padding while a macOS overlay horizontal scrollbar is active, so the last row clears it. */
+let hOverlayPad = 0;
 /** Line showing where dragged rows will land. */
 let dropLine: HTMLElement;
 /** Positions in `viewIds` of rows being dragged inside the list, while a drag is on. */
@@ -122,6 +121,7 @@ function positional(): boolean {
 export function mountTrackList() {
   const root = $("#tracklist");
   header = h("div", { class: "tl-header" });
+  const head = h("div", { class: "tl-head" }, h("div", { class: "tl-head-clip" }, header));
   applyColumns();
   scroller = h("div", { class: "tl-scroll", tabindex: 0 });
   spacer = h("div", { class: "tl-spacer" });
@@ -130,15 +130,45 @@ export function mountTrackList() {
   dropLine = h("div", { class: "tl-drop" });
   spacer.append(rowsEl, dropLine);
   scroller.append(spacer, empty);
-  root.append(header, scroller);
+  root.append(head, scroller);
+
+  const syncHeaderScroll = () => {
+    const sl = scroller.scrollLeft;
+    if (sl === lastScrollLeft) return;
+    lastScrollLeft = sl;
+    header.style.transform = sl ? `translateX(${-sl}px)` : "";
+  };
+
+  const syncMetrics = () => {
+    if (!isVisible() || !scroller.offsetWidth) return;
+    const sb = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+    if (sb !== lastSb) {
+      lastSb = sb;
+      root.style.setProperty("--tl-sb", `${sb}px`);
+    }
+    const hBar = scroller.offsetHeight - scroller.clientHeight;
+    const pad = scroller.scrollWidth > scroller.clientWidth && hBar === 0 ? 14 : 0;
+    if (pad !== lastHPad) {
+      lastHPad = pad;
+      hOverlayPad = pad;
+      scroller.style.paddingBottom = pad ? `${pad}px` : "";
+    }
+    syncHeaderScroll();
+  };
 
   if (isVisible()) renderHeader();
   else headerDirty = true;
   scroller.addEventListener("scroll", () => {
+    syncHeaderScroll();
     if (isVisible()) savedScrollTop = scroller.scrollTop;
+    if (scroller.scrollTop !== lastScrollTop) schedule();
+  });
+  const ro = new ResizeObserver(() => {
+    syncMetrics();
     schedule();
   });
-  new ResizeObserver(schedule).observe(scroller);
+  ro.observe(scroller);
+  ro.observe(spacer);
 
   rowsEl.addEventListener("mousedown", onRowMouseDown);
   rowsEl.addEventListener("dblclick", (e) => {
@@ -204,6 +234,7 @@ export function mountTrackList() {
       dirty = false;
       render();
     }
+    syncHeaderScroll();
   };
 
   const applyVisibility = (sync: boolean) => {
@@ -265,7 +296,7 @@ export function mountTrackList() {
   store.on("mode", () => {
     if (isVisible()) catchUp();
   });
-  header.addEventListener("contextmenu", (e) => {
+  head.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     openColumnsMenu(e.clientX, e.clientY);
   });
@@ -345,8 +376,9 @@ function startColumnDrag(e: PointerEvent, key: string, cell: HTMLElement) {
     const rects = cells.map((c) => c.getBoundingClientRect());
     slot = rects.findIndex((r) => ev.clientX < r.left + r.width / 2);
     if (slot < 0) slot = cells.length;
+    const hRect = header.getBoundingClientRect();
     const x = slot < cells.length ? rects[slot].left : rects[rects.length - 1].right;
-    marker.style.left = `${x - header.getBoundingClientRect().left - 1}px`;
+    marker.style.left = `${Math.max(0, Math.min(hRect.width - 2, x - hRect.left - 1))}px`;
   };
   const up = () => {
     window.removeEventListener("pointermove", move);
@@ -417,7 +449,9 @@ function render() {
   }
   dirty = false;
   const rows = store.visible;
-  spacer.style.height = `${rows.length * rowH()}px`;
+  const height = `${rows.length * rowH()}px`;
+  if (spacer.style.height !== height) spacer.style.height = height;
+  lastScrollTop = scroller.scrollTop;
   empty.textContent = rows.length
     ? ""
     : store.tracks.size === 0
@@ -620,7 +654,7 @@ function onKey(e: KeyboardEvent) {
     select(to, false, e.shiftKey);
     ensureVisible(to);
   };
-  const page = Math.max(1, Math.floor(scroller.clientHeight / rowH()) - 1);
+  const page = Math.max(1, Math.floor((scroller.clientHeight - hOverlayPad) / rowH()) - 1);
   switch (e.key) {
     case "ArrowDown":
       move(cur + 1);
@@ -661,8 +695,8 @@ function onKey(e: KeyboardEvent) {
 function ensureVisible(i: number) {
   const top = i * rowH();
   if (top < scroller.scrollTop) scroller.scrollTop = top;
-  else if (top + rowH() > scroller.scrollTop + scroller.clientHeight) {
-    scroller.scrollTop = top + rowH() - scroller.clientHeight;
+  else if (top + rowH() + hOverlayPad > scroller.scrollTop + scroller.clientHeight) {
+    scroller.scrollTop = top + rowH() + hOverlayPad - scroller.clientHeight;
   }
 }
 

@@ -26,6 +26,7 @@ export function openStats(nav?: StatsNav) {
   let range: StatsRange = "month";
   let loadGen = 0;
   const chips = h("div", { class: "health-cats" });
+  chips.hidden = store.settings.listenLog !== "on";
   const content = h("div", { class: "stats-body" });
 
   const goArtist = (name: string) => {
@@ -93,6 +94,7 @@ export function openStats(nav?: StatsNav) {
 
   function render(s: ListeningStats) {
     if (!s.loggingEnabled && s.totalRecorded === 0) {
+      chips.hidden = true;
       content.replaceChildren(
         h(
           "div",
@@ -103,6 +105,7 @@ export function openStats(nav?: StatsNav) {
       );
       return;
     }
+    chips.hidden = false;
 
     const parts: (HTMLElement | null)[] = [];
     if (!s.loggingEnabled) {

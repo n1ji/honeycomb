@@ -8,6 +8,10 @@ const AHEAD = 10;
 const HARDNESS_STEP = 15;
 const TEMPO_STEP = 1.15;
 
+const LABEL_STYLE = "width: 9.6em; flex-shrink: 0; white-space: nowrap";
+const SLIDER_STYLE = "width: 136px; flex-shrink: 0; margin: 0";
+const SELECT_STYLE = "flex: 0 1 auto; min-width: 0";
+
 const PRESET_LABELS = [
   ["balanced", "Balanced"],
   ["guitars", "Heavy guitars"],
@@ -317,7 +321,7 @@ export function activate(ctx) {
     });
     const genre = h(
       "select",
-      { class: "input", onchange: (e) => settings.set("genre", e.target.value) },
+      { class: "input", style: SELECT_STYLE, onchange: (e) => settings.set("genre", e.target.value) },
       ...[["", "Any genre"], ["same", "Same as the last song"], ...genres.map((g) => [g, g])].map(([value, text]) =>
         h("option", { value, ...(value === chosen ? { selected: true } : {}) }, text),
       ),
@@ -327,6 +331,7 @@ export function activate(ctx) {
       min: 0,
       max: 100,
       value: settings.get("familiar") ?? "50",
+      style: SLIDER_STYLE,
       title: "How familiar the songs are",
       onchange: (e) => settings.set("familiar", e.target.value),
     });
@@ -353,6 +358,7 @@ export function activate(ctx) {
       min: 0,
       max: 100,
       value: String(hardnessTarget()),
+      style: SLIDER_STYLE,
       title: "Target hardness (0–100)",
       oninput: (e) => (targetVal.textContent = e.target.value),
       onchange: async (e) => {
@@ -362,17 +368,18 @@ export function activate(ctx) {
       },
     });
 
-    const targetRow = h("div", { class: "row" }, h("span", {}, "Soft"), targetSlider, h("span", {}, "Hard"), targetVal);
+    const targetRow = h("div", { class: "row" }, h("span", { style: LABEL_STYLE }, "Soft"), targetSlider, h("span", {}, "Hard"), targetVal);
 
     const wCur = weights();
-    const wGrit = h("input", { type: "range", min: 0, max: 100, value: String(wCur.grit), title: "Grit weight" });
-    const wPunch = h("input", { type: "range", min: 0, max: 100, value: String(wCur.punch), title: "Punch weight" });
-    const wDensity = h("input", { type: "range", min: 0, max: 100, value: String(wCur.density), title: "Density weight" });
+    const wGrit = h("input", { type: "range", min: 0, max: 100, value: String(wCur.grit), style: SLIDER_STYLE, title: "Grit weight" });
+    const wPunch = h("input", { type: "range", min: 0, max: 100, value: String(wCur.punch), style: SLIDER_STYLE, title: "Punch weight" });
+    const wDensity = h("input", { type: "range", min: 0, max: 100, value: String(wCur.density), style: SLIDER_STYLE, title: "Density weight" });
 
     const preset = h(
       "select",
       {
         class: "input",
+        style: SELECT_STYLE,
         onchange: async (e) => {
           const val = e.target.value;
           await settings.set("hardnessPreset", val);
@@ -433,11 +440,11 @@ export function activate(ctx) {
     children.push(
       h("label", { class: "check" }, follow, "Match the queue's hardness"),
       targetRow,
-      h("label", { class: "row" }, h("span", {}, "What \"hard\" means"), preset),
-      h("div", { class: "row" }, h("span", {}, "Grit"), wGrit),
-      h("div", { class: "row" }, h("span", {}, "Punch"), wPunch),
-      h("div", { class: "row" }, h("span", {}, "Density"), wDensity),
-      h("div", { class: "row" }, h("span", {}, "Hardly played"), familiar, h("span", {}, "Old favorites")),
+      h("label", { class: "row", style: "flex-wrap: nowrap" }, h("span", { style: LABEL_STYLE }, "What \"hard\" means"), preset),
+      h("div", { class: "row" }, h("span", { style: LABEL_STYLE }, "Grit"), wGrit),
+      h("div", { class: "row" }, h("span", { style: LABEL_STYLE }, "Punch"), wPunch),
+      h("div", { class: "row" }, h("span", { style: LABEL_STYLE }, "Density"), wDensity),
+      h("div", { class: "row", style: "flex-wrap: nowrap" }, h("span", { style: LABEL_STYLE }, "Hardly played"), familiar, h("span", { style: "white-space: nowrap" }, "Old favorites")),
       h(
         "label",
         {
@@ -447,7 +454,7 @@ export function activate(ctx) {
         forgotten,
         "Dig up songs from albums I like",
       ),
-      h("label", { class: "row" }, h("span", {}, "Genre"), genre),
+      h("label", { class: "row", style: "flex-wrap: nowrap" }, h("span", { style: LABEL_STYLE }, "Genre"), genre),
       h("label", { class: "check" }, loved, "Only songs with a heart"),
       h("p", { class: "muted" }, "Your own picks play first. Changes count for the next songs added. It waits while repeat is on."),
     );
