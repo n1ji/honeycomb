@@ -7,6 +7,11 @@ const ARTIST_GAP = 4;
 const REF_WEIGHTS = [0.5, 0.3, 0.2];
 const DIRECTION_CHANGE = 0.35;
 const EPS = 1e-9;
+const CURVE_HARDNESS_STEP = 3;
+const CURVE_HARDNESS_CAP = 36;
+const CURVE_TEMPO_STEP = 1.01;
+const CURVE_TEMPO_UP_CAP = 1.15;
+const CURVE_TEMPO_DOWN_CAP = 0.87;
 
 export const FORGOTTEN_ALBUM_BONUS = 1;
 
@@ -47,6 +52,58 @@ export const hardnessOf = (t, weights = PRESETS.balanced) => {
   const [wg, wp, wd] = normalizeWeights(weights);
   return wg * t.grit + wp * t.punch + wd * t.density;
 };
+
+/**
+ * Target hardness and BPM for the `step`-th (1-based) song of a direction curve.
+ * @param {"up" | "down"} direction
+ * @param {number} baseHardness
+ * @param {number | null} baseBpm
+ * @param {number} step
+ * @param {number} [nudgeHardness]
+ * @param {number} [nudgeTempo]
+ * @returns {{ hardness: number, bpm: number | null }}
+ */
+export function curveTarget(direction, baseHardness, baseBpm, step, nudgeHardness = 0, nudgeTempo = 1) {
+  const n = Math.max(0, step);
+  const up = direction === "up";
+  const baseH = Number.isFinite(baseHardness) ? baseHardness : 50;
+  const dh = Math.min(CURVE_HARDNESS_CAP, CURVE_HARDNESS_STEP * n);
+  const nh = Number.isFinite(nudgeHardness) ? nudgeHardness : 0;
+  const hardness = clamp(baseH + (up ? dh : -dh) + nh, 0, 100);
+
+  let bpm = null;
+  if (Number.isFinite(baseBpm) && baseBpm > 0) {
+    const factor = up
+      ? Math.min(CURVE_TEMPO_UP_CAP, CURVE_TEMPO_STEP ** n)
+      : Math.max(CURVE_TEMPO_DOWN_CAP, CURVE_TEMPO_STEP ** -n);
+    const nt = Number.isFinite(nudgeTempo) && nudgeTempo > 0 ? nudgeTempo : 1;
+    bpm = clamp(baseBpm * factor * nt, 60, 200);
+  }
+  return { hardness, bpm };
+}
+
+/**
+ * Whether a direction curve has reached its cap or limits at `step` and won't move further.
+ * @param {"up" | "down"} direction
+ * @param {number} baseHardness
+ * @param {number | null} baseBpm
+ * @param {number} step
+ * @param {number} [nudgeHardness]
+ * @param {number} [nudgeTempo]
+ */
+export function curveAtEnd(direction, baseHardness, baseBpm, step, nudgeHardness = 0, nudgeTempo = 1) {
+  const n = Math.max(0, step);
+  const up = direction === "up";
+  const t = curveTarget(direction, baseHardness, baseBpm, n, nudgeHardness, nudgeTempo);
+  const hardnessDone = CURVE_HARDNESS_STEP * n >= CURVE_HARDNESS_CAP || (up ? t.hardness >= 100 : t.hardness <= 0);
+  const hasBaseBpm = Number.isFinite(baseBpm) && baseBpm > 0;
+  const tempoDone =
+    !hasBaseBpm ||
+    (up
+      ? CURVE_TEMPO_STEP ** n >= CURVE_TEMPO_UP_CAP || (t.bpm !== null && t.bpm >= 200)
+      : CURVE_TEMPO_STEP ** -n <= CURVE_TEMPO_DOWN_CAP || (t.bpm !== null && t.bpm <= 60));
+  return hardnessDone && tempoDone;
+}
 
 /** How far apart two tempos are. Half and double count as the same, since measuring mixes them up. */
 const tempoGap = (a, b) => {
@@ -160,6 +217,9 @@ function topK(items, k) {
  * @param {number | null} [o.nudgeBaseHardness] anchored base hardness (0..100)
  * @param {number | null} [o.nudgeBaseBpm] anchored base BPM
  * @param {boolean} [o.moreLikeThis] tighter sound/tempo matching around seed
+ * @param {{ hardness?: number | null, bpm?: number | null }[] | null} [o.targets] per-position targets
+ * @param {"steady" | "up" | "down"} [o.direction] active curve direction (for reasons)
+ * @param {number | null} [o.baseHardness] anchored base hardness (for reasons)
  * @returns {{ id: number, why: string }[]}
  */
 export function pickWithReasons(
@@ -183,6 +243,9 @@ export function pickWithReasons(
     nudgeBaseHardness = null,
     nudgeBaseBpm = null,
     moreLikeThis = false,
+    targets = null,
+    direction = "steady",
+    baseHardness = null,
   },
 ) {
   if (!tracks.length || count <= 0) return [];
@@ -342,44 +405,227 @@ export function pickWithReasons(
     return s + lean * 2 * ((2 * Math.log1p(t.playCount || 0)) / most - 1);
   };
 
+  const tempoReason = (t, bpmTarget) => {
+    if (!bpmTarget || !hasBpm(t)) return null;
+    const diff = t.bpm - bpmTarget;
+    const abs = Math.abs(diff);
+    if (abs <= 2 + EPS) return "same tempo";
+    if (abs <= 15 + EPS) {
+      const d = Math.round(diff);
+      return d > 0 ? `+${d} BPM` : `−${Math.abs(d)} BPM`;
+    }
+    if (
+      Math.abs(t.bpm * 2 - bpmTarget) / bpmTarget <= 0.04 + EPS ||
+      Math.abs(t.bpm / 2 - bpmTarget) / bpmTarget <= 0.04 + EPS
+    ) {
+      return "matching tempo";
+    }
+    return null;
+  };
+
+  const soundReason = (t, targetH) => {
+    if (!hasSound(t)) return null;
+    if (targetH !== null) {
+      const h = wg * t.grit + wp * t.punch + wd * t.density;
+      return Math.abs(h - targetH) <= 10 + EPS ? "as hard as you asked" : null;
+    }
+    if (refSound) {
+      const dg = Math.abs(t.grit - refSound.grit);
+      const dp = Math.abs(t.punch - refSound.punch);
+      const dd = Math.abs(t.density - refSound.density);
+      if (dg <= 12 + EPS && dp <= 12 + EPS && dd <= 12 + EPS) return "similar sound";
+      const best = Math.min(dg, dp, dd);
+      if (best <= 10 + EPS) {
+        return best === dg ? "similar grit" : best === dp ? "similar punch" : "similar density";
+      }
+    }
+    return null;
+  };
+
+  const useTargets = !moreLikeThis && Array.isArray(targets) && targets.length > 0;
+  if (useTargets) {
+    const curveDir = direction === "up" || direction === "down" ? direction : null;
+    const curveBase = Number.isFinite(baseHardness)
+      ? baseHardness
+      : Number.isFinite(nudgeBaseHardness)
+        ? nudgeBaseHardness
+        : hardnessMode === "target" && Number.isFinite(hardnessTarget)
+          ? hardnessTarget
+          : refSound
+            ? wg * refSound.grit + wp * refSound.punch + wd * refSound.density
+            : null;
+
+    const slots = Math.min(count, pool.length);
+    /** @type {(number | null)[]} */
+    const posHardness = new Array(slots);
+    /** @type {(number | null)[]} */
+    const posBpm = new Array(slots);
+    /** @type {(number | null)[]} */
+    const posLogBpm = new Array(slots);
+    let anyNullHardness = false;
+    for (let p = 0; p < slots; p++) {
+      const tgt = targets[Math.min(p, targets.length - 1)];
+      const h = Number.isFinite(tgt?.hardness) ? clamp(tgt.hardness, 0, 100) : null;
+      const b = Number.isFinite(tgt?.bpm) && tgt.bpm > 0 ? clamp(tgt.bpm, 60, 200) : null;
+      posHardness[p] = h;
+      posBpm[p] = b;
+      posLogBpm[p] = b !== null ? Math.log2(b) : null;
+      if (h === null) anyNullHardness = true;
+    }
+
+    const k = Math.max(slots * 8, 64);
+    const useHeaps = pool.length > k;
+    const heaps = useHeaps ? Array.from({ length: slots }, () => topK(pool, k)) : null;
+    /** @type {{ t: Track, s: number }[][] | null} */
+    const lists = useHeaps ? null : Array.from({ length: slots }, () => []);
+
+    for (let i = 0; i < pool.length; i++) {
+      const t = pool[i];
+      let base = random() * jitter;
+      if (seedGenreMatches.has(t.id)) base += 2;
+      if (seed && artistOf(t) === seedArtist) base += 0.5;
+      if (seed?.year && t.year) base += Math.max(0, 1 - Math.abs(t.year - seed.year) / 15);
+      if (t.loved) base += 0.375;
+      if (t.rating) base += (t.rating - 5) / (t.rating > 5 ? 10 : 5);
+      if (gotForgottenBonus(t)) base += FORGOTTEN_ALBUM_BONUS;
+      if (skipped.has(t.id)) base -= 3;
+      base += lean * 2 * ((2 * Math.log1p(t.playCount || 0)) / most - 1);
+
+      const tHasSound = hasSound(t);
+      const h = tHasSound ? wg * t.grit + wp * t.punch + wd * t.density : 0;
+      const refSoundBonus =
+        tHasSound && anyNullHardness && refSound
+          ? soundWeight * Math.max(0, 1 - soundDist(t, refSound, wg, wp, wd) / 0.45)
+          : 0;
+      const tHasBpm = hasBpm(t);
+      const logBpm = tHasBpm ? Math.log2(t.bpm) : 0;
+
+      for (let p = 0; p < slots; p++) {
+        let s = base;
+        if (tHasSound) {
+          const ph = posHardness[p];
+          if (ph !== null) {
+            const dh = h > ph ? h - ph : ph - h;
+            if (dh < 35) s += 3.0 * (1 - dh / 35);
+          } else if (refSoundBonus > 0) {
+            s += refSoundBonus;
+          }
+        }
+        if (tHasBpm) {
+          const pl = posLogBpm[p];
+          if (pl !== null) {
+            const oct = pl - logBpm;
+            const gap = Math.abs(oct - Math.round(oct));
+            if (gap < 0.15) s += tempoWeight * (1 - gap / 0.15);
+          }
+        }
+        if (useHeaps) heaps[p].push(t, s);
+        else lists[p].push({ t, s });
+      }
+    }
+
+    const reasonForPos = (t, ph, pb) => {
+      const parts = [];
+      if (curveDir) {
+        if (hasSound(t) && curveBase !== null) {
+          const h = wg * t.grit + wp * t.punch + wd * t.density;
+          if (curveDir === "up" && h >= curveBase + 2 - EPS) parts.push("building up");
+          else if (curveDir === "down" && h <= curveBase - 2 + EPS) parts.push("winding down");
+        }
+        const tr = tempoReason(t, pb);
+        if (parts.length < 2 && tr) parts.push(tr);
+        if (parts.length < 2 && gotForgottenBonus(t)) parts.push("from an album you like");
+      } else {
+        if (gotForgottenBonus(t)) parts.push("from an album you like");
+        const sr = parts.length < 2 ? soundReason(t, ph) : null;
+        if (sr) parts.push(sr);
+        const tr = parts.length < 2 ? tempoReason(t, pb) : null;
+        if (tr) parts.push(tr);
+      }
+      if (parts.length < 2 && seedGenreMatches.has(t.id)) parts.push("same genre");
+      if (parts.length < 2 && t.loved) parts.push("one of your hearts");
+      return parts.length ? parts.join(" · ") : "from your library";
+    };
+
+    const artists = tailIds.map((id) => (looked.has(id) ? artistOf(looked.get(id)) : ""));
+    const used = new Set();
+    const picked = [];
+    const last = looked.get(tailIds[tailIds.length - 1]);
+    let prevBpm = hasBpm(last) ? last.bpm : null;
+    for (let p = 0; p < slots; p++) {
+      const ranked = useHeaps ? heaps[p].sorted() : lists[p].sort((a, b) => b.s - a.s);
+      const near = artists.slice(-ARTIST_GAP);
+      let chosen = null;
+      for (let j = 0; j < ranked.length; j++) {
+        const t = ranked[j].t;
+        if (used.has(t.id)) continue;
+        const a = artistOf(t);
+        if (!a || !near.includes(a)) {
+          chosen = t;
+          break;
+        }
+      }
+      if (!chosen && useHeaps) {
+        let bestScore = -Infinity;
+        for (let i = 0; i < pool.length; i++) {
+          const t = pool[i];
+          if (used.has(t.id)) continue;
+          const a = artistOf(t);
+          if (a && near.includes(a)) continue;
+          let s = 0;
+          if (seedGenreMatches.has(t.id)) s += 2;
+          if (seed && a === seedArtist) s += 0.5;
+          if (seed?.year && t.year) s += Math.max(0, 1 - Math.abs(t.year - seed.year) / 15);
+          if (posLogBpm[p] !== null && hasBpm(t)) {
+            const oct = posLogBpm[p] - Math.log2(t.bpm);
+            const gap = Math.abs(oct - Math.round(oct));
+            if (gap < 0.15) s += tempoWeight * (1 - gap / 0.15);
+          }
+          if (hasSound(t)) {
+            if (posHardness[p] !== null) {
+              const dh = Math.abs(wg * t.grit + wp * t.punch + wd * t.density - posHardness[p]);
+              if (dh < 35) s += 3.0 * (1 - dh / 35);
+            } else if (refSound) {
+              s += soundWeight * Math.max(0, 1 - soundDist(t, refSound, wg, wp, wd) / 0.45);
+            }
+          }
+          if (t.loved) s += 0.375;
+          if (t.rating) s += (t.rating - 5) / (t.rating > 5 ? 10 : 5);
+          if (gotForgottenBonus(t)) s += FORGOTTEN_ALBUM_BONUS;
+          if (skipped.has(t.id)) s -= 3;
+          s += lean * 2 * ((2 * Math.log1p(t.playCount || 0)) / most - 1);
+          if (s > bestScore) {
+            bestScore = s;
+            chosen = t;
+          }
+        }
+      }
+      if (!chosen) {
+        for (let j = 0; j < ranked.length; j++) {
+          if (!used.has(ranked[j].t.id)) {
+            chosen = ranked[j].t;
+            break;
+          }
+        }
+      }
+      if (!chosen) break;
+      used.add(chosen.id);
+      picked.push({ id: chosen.id, why: reasonForPos(chosen, posHardness[p], curveDir ? prevBpm : posBpm[p]) });
+      prevBpm = hasBpm(chosen) ? chosen.bpm : null;
+      artists.push(artistOf(chosen));
+    }
+    return picked;
+  }
+
   const reasonFor = (t) => {
     const parts = [];
     if (gotForgottenBonus(t)) parts.push("from an album you like");
 
-    if (parts.length < 2 && hasSound(t)) {
-      if (useTargetHardness) {
-        const h = wg * t.grit + wp * t.punch + wd * t.density;
-        if (Math.abs(h - effTargetHardness) <= 10 + EPS) parts.push("as hard as you asked");
-      } else if (refSound) {
-        const dg = Math.abs(t.grit - refSound.grit);
-        const dp = Math.abs(t.punch - refSound.punch);
-        const dd = Math.abs(t.density - refSound.density);
-        if (dg <= 12 + EPS && dp <= 12 + EPS && dd <= 12 + EPS) {
-          parts.push("similar sound");
-        } else {
-          const best = Math.min(dg, dp, dd);
-          if (best <= 10 + EPS) {
-            parts.push(best === dg ? "similar grit" : best === dp ? "similar punch" : "similar density");
-          }
-        }
-      }
-    }
+    const sr = parts.length < 2 ? soundReason(t, useTargetHardness ? effTargetHardness : null) : null;
+    if (sr) parts.push(sr);
 
-    if (parts.length < 2 && targetBpm && hasBpm(t)) {
-      const diff = t.bpm - targetBpm;
-      const abs = Math.abs(diff);
-      if (abs <= 2 + EPS) {
-        parts.push("same tempo");
-      } else if (abs <= 15 + EPS) {
-        const d = Math.round(diff);
-        parts.push(d > 0 ? `+${d} BPM` : `−${Math.abs(d)} BPM`);
-      } else if (
-        Math.abs(t.bpm * 2 - targetBpm) / targetBpm <= 0.04 + EPS ||
-        Math.abs(t.bpm / 2 - targetBpm) / targetBpm <= 0.04 + EPS
-      ) {
-        parts.push("matching tempo");
-      }
-    }
+    const tr = parts.length < 2 ? tempoReason(t, targetBpm) : null;
+    if (tr) parts.push(tr);
 
     if (parts.length < 2 && seedGenreMatches.has(t.id)) parts.push("same genre");
     if (parts.length < 2 && t.loved) parts.push("one of your hearts");

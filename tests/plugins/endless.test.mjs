@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activate, deactivate } from "../../plugins/endless/main.js";
-import { FORGOTTEN_ALBUM_BONUS, hardnessOf, normalizeWeights, pick, pickWithReasons, PRESETS } from "../../plugins/endless/picker.js";
+import { curveAtEnd, curveTarget, FORGOTTEN_ALBUM_BONUS, hardnessOf, normalizeWeights, pick, pickWithReasons, PRESETS } from "../../plugins/endless/picker.js";
 import { createRuntime } from "../../src/plugin-runtime.js";
 
 const song = (id, more = {}) => ({ id, artist: `Artist ${id}`, albumArtist: null, genre: "Metal", year: 2000, rating: 0, playCount: 0, lastPlayed: null, loved: false, ...more });
@@ -1128,4 +1128,707 @@ test("main.js passes notes for both topUp and More like this", async (t) => {
     assert.equal(typeof played[0].notes[id], "string");
     assert.ok(played[0].notes[id].length > 0);
   }
+});
+
+test("curveTarget rises and falls by the right step, caps at the end, clamps to limits, and adds nudges on top", () => {
+  // Build up from (50, 100): +3 hardness/song up to +36 (step 12), *1.01^n BPM up to *1.15 (step 15).
+  const u1 = curveTarget("up", 50, 100, 1);
+  assert.equal(u1.hardness, 53);
+  assert.ok(Math.abs(u1.bpm - 101) < 1e-9);
+  const u2 = curveTarget("up", 50, 100, 2);
+  assert.equal(u2.hardness, 56);
+  assert.ok(Math.abs(u2.bpm - 100 * 1.01 ** 2) < 1e-9);
+  const u12 = curveTarget("up", 50, 100, 12);
+  assert.equal(u12.hardness, 86);
+  assert.ok(Math.abs(u12.bpm - 100 * 1.01 ** 12) < 1e-9);
+  assert.equal(curveAtEnd("up", 50, 100, 12), false);
+  assert.equal(curveAtEnd("up", 50, 100, 14), false);
+  const u15 = curveTarget("up", 50, 100, 15);
+  assert.equal(u15.hardness, 86);
+  assert.ok(Math.abs(u15.bpm - 115) < 1e-9);
+  assert.equal(curveAtEnd("up", 50, 100, 15), true);
+  assert.deepEqual(curveTarget("up", 50, 100, 30), u15);
+
+  // Wind down from (50, 100): -3 hardness/song down to -36 (step 12), *1.01^-n BPM down to *0.87 (step 14).
+  const d1 = curveTarget("down", 50, 100, 1);
+  assert.equal(d1.hardness, 47);
+  assert.ok(Math.abs(d1.bpm - 100 * 1.01 ** -1) < 1e-9);
+  const d12 = curveTarget("down", 50, 100, 12);
+  assert.equal(d12.hardness, 14);
+  assert.ok(Math.abs(d12.bpm - 100 * 1.01 ** -12) < 1e-9);
+  assert.equal(curveAtEnd("down", 50, 100, 12), false);
+  assert.equal(curveAtEnd("down", 50, 100, 13), false);
+  const d14 = curveTarget("down", 50, 100, 14);
+  assert.equal(d14.hardness, 14);
+  assert.ok(Math.abs(d14.bpm - 87) < 1e-9);
+  assert.equal(curveAtEnd("down", 50, 100, 14), true);
+  assert.deepEqual(curveTarget("down", 50, 100, 30), d14);
+
+  // Limits at 0, 100, 60, and 200.
+  const hi = curveTarget("up", 92, 192, 10);
+  assert.equal(hi.hardness, 100);
+  assert.equal(hi.bpm, 200);
+  assert.equal(curveAtEnd("up", 92, 192, 3), false);
+  assert.equal(curveAtEnd("up", 92, 192, 5), true);
+
+  const lo = curveTarget("down", 8, 63, 10);
+  assert.equal(lo.hardness, 0);
+  assert.equal(lo.bpm, 60);
+  assert.equal(curveAtEnd("down", 8, 63, 4), false);
+  assert.equal(curveAtEnd("down", 8, 63, 5), true);
+
+  // Null BPM stays null and reaches end once hardness caps.
+  assert.deepEqual(curveTarget("up", 50, null, 5), { hardness: 65, bpm: null });
+  assert.equal(curveAtEnd("up", 50, null, 11), false);
+  assert.equal(curveAtEnd("up", 50, null, 12), true);
+
+  // Nudges add on top and stay clamped to 0..100 and 60..200.
+  const nudgedUp = curveTarget("up", 40, 100, 3, 15, 1.15);
+  assert.equal(nudgedUp.hardness, 64);
+  assert.ok(Math.abs(nudgedUp.bpm - 100 * 1.01 ** 3 * 1.15) < 1e-9);
+  const nudgedDown = curveTarget("down", 60, 120, 4, -15, 0.87);
+  assert.equal(nudgedDown.hardness, 33);
+  assert.ok(Math.abs(nudgedDown.bpm - 120 * 1.01 ** -4 * 0.87) < 1e-9);
+  assert.deepEqual(curveTarget("up", 80, 180, 10, 30, 1.3), { hardness: 100, bpm: 200 });
+  assert.deepEqual(curveTarget("down", 20, 70, 10, -30, 0.7), { hardness: 0, bpm: 60 });
+});
+
+test("pickWithReasons with per-position targets gives rising targets, keeps half/double tempo, artist gap, no repeats, and works unmeasured", () => {
+  // 1. Ten songs added at once get rising targets.
+  const ladder = [
+    song(1, { grit: 30, punch: 30, density: 30, bpm: 100 }),
+    ...Array.from({ length: 10 }, (_, i) => {
+      const n = i + 1;
+      const h = 30 + 3 * n;
+      return song(10 + n, { grit: h, punch: h, density: h, bpm: 100 * 1.01 ** n });
+    }),
+    ...Array.from({ length: 20 }, (_, i) => song(30 + i, { grit: 30, punch: 30, density: 30, bpm: 100 })),
+  ];
+  const risingTargets = Array.from({ length: 10 }, (_, i) => curveTarget("up", 30, 100, i + 1));
+  const rising = pickWithReasons(ladder, {
+    ...options,
+    queue: [1],
+    count: 10,
+    targets: risingTargets,
+    direction: "up",
+    baseHardness: 30,
+  });
+  assert.deepEqual(
+    rising.map((r) => r.id),
+    [11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+  );
+  assert.ok(rising.every((r) => r.why === "building up · same tempo"));
+
+  // 2. Half and double tempo still count as the same.
+  const octaveLib = [
+    song(1, { genre: "Jazz", grit: 50, punch: 50, density: 50, bpm: 120 }),
+    song(2, { genre: "Metal", grit: 56, punch: 56, density: 56, bpm: 61.2 }),
+    song(3, { genre: "Metal", grit: 56, punch: 56, density: 56, bpm: 100 }),
+    song(4, { genre: "Metal", grit: 59, punch: 59, density: 59, bpm: 247.3 }),
+    song(5, { genre: "Metal", grit: 59, punch: 59, density: 59, bpm: 100 }),
+  ];
+  assert.deepEqual(
+    pickWithReasons(octaveLib, {
+      ...options,
+      queue: [1],
+      count: 2,
+      targets: [
+        { hardness: 56, bpm: 122.4 },
+        { hardness: 59, bpm: 123.6 },
+      ],
+      direction: "up",
+      baseHardness: 50,
+    }),
+    [
+      { id: 2, why: "building up · matching tempo" },
+      { id: 4, why: "building up" },
+    ],
+  );
+
+  // 3. No repeats and artist gap of 4, even when targets coincide.
+  const grouped = songs(30, (id) => ({
+    artist: `Artist ${id % 6}`,
+    grit: 50 + (id % 30),
+    punch: 50 + (id % 30),
+    density: 50 + (id % 30),
+    bpm: 110 + (id % 20),
+  }));
+  const upTargets = Array.from({ length: 10 }, (_, i) => curveTarget("up", 50, 110, i + 1));
+  const spaced = pick(grouped, { ...options, queue: [1], count: 10, targets: upTargets, direction: "up", baseHardness: 50 });
+  assert.equal(spaced.length, 10);
+  assert.equal(new Set(spaced).size, 10);
+  const artists = [1, ...spaced].map((id) => id % 6);
+  artists.forEach((a, i) => assert.ok(!artists.slice(Math.max(0, i - 4), i).includes(a), String(artists)));
+
+  const sameTargets = Array.from({ length: 10 }, () => ({ hardness: 70, bpm: 120 }));
+  const uniqueIds = pick(grouped, { ...options, queue: [1], count: 10, targets: sameTargets, direction: "up", baseHardness: 50 });
+  assert.equal(uniqueIds.length, 10);
+  assert.equal(new Set(uniqueIds).size, 10);
+
+  // 4. A library without measured songs still gives songs with no repeats and artist gap.
+  const unmeasured = songs(20, (id) => ({ artist: `Artist ${id % 6}`, grit: null, punch: null, density: null, bpm: null }));
+  const uTargets = Array.from({ length: 10 }, (_, i) => curveTarget("up", 50, null, i + 1));
+  const uRes = pickWithReasons(unmeasured, { ...options, queue: [1], count: 10, targets: uTargets, direction: "up", baseHardness: 50 });
+  assert.equal(uRes.length, 10);
+  assert.equal(new Set(uRes.map((r) => r.id)).size, 10);
+  const uArtists = [1, ...uRes.map((r) => r.id)].map((id) => id % 6);
+  uArtists.forEach((a, i) => assert.ok(!uArtists.slice(Math.max(0, i - 4), i).includes(a), String(uArtists)));
+  assert.ok(uRes.every((r) => !r.why.includes("building up") && !r.why.includes("winding down")));
+});
+
+test("pickWithReasons reason texts for building up and winding down", () => {
+  const only = (seedProps, candProps, extraOpts = {}, extraTracks = []) =>
+    pickWithReasons([song(1, { genre: "Jazz", ...seedProps }), song(2, { genre: "Metal", ...candProps }), ...extraTracks], {
+      ...options,
+      count: 1,
+      ...extraOpts,
+    })[0].why;
+
+  // At least 2 above base -> "building up" first, then tempo part if it holds.
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 52, punch: 52, density: 52, bpm: 121 },
+      { targets: [{ hardness: 53, bpm: 121.2 }], direction: "up", baseHardness: 50 },
+    ),
+    "building up · same tempo",
+  );
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 56, punch: 56, density: 56, bpm: 127 },
+      { targets: [{ hardness: 56, bpm: 122 }], direction: "up", baseHardness: 50 },
+    ),
+    "building up · +7 BPM",
+  );
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 56, punch: 56, density: 56, bpm: 61 },
+      { targets: [{ hardness: 56, bpm: 122 }], direction: "up", baseHardness: 50 },
+    ),
+    "building up · matching tempo",
+  );
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 56, punch: 56, density: 56, bpm: 180 },
+      { targets: [{ hardness: 56, bpm: 122 }], direction: "up", baseHardness: 50 },
+    ),
+    "building up",
+  );
+
+  // Tempo is compared with the song right before it, and says nothing after an unmeasured one.
+  const steps = [
+    song(1, { grit: 50, punch: 50, density: 50, bpm: 120, genre: "Jazz" }),
+    song(2, { grit: 60, punch: 60, density: 60, bpm: 125, genre: "Metal" }),
+    song(3, { grit: 70, punch: 70, density: 70, bpm: 131, genre: "Metal" }),
+    song(4, { grit: 80, punch: 80, density: 80, bpm: null, genre: "Metal" }),
+    song(5, { grit: 90, punch: 90, density: 90, bpm: 131, genre: "Metal" }),
+  ];
+  assert.deepEqual(
+    pickWithReasons(steps, {
+      ...options,
+      count: 4,
+      targets: [60, 70, 80, 90].map((hardness, i) => ({ hardness, bpm: [125, 131, null, 131][i] })),
+      direction: "up",
+      baseHardness: 50,
+    }),
+    [
+      { id: 2, why: "building up · +5 BPM" },
+      { id: 3, why: "building up · +6 BPM" },
+      { id: 4, why: "building up" },
+      { id: 5, why: "building up" },
+    ],
+  );
+
+  // "building up" comes first even when forgotten album also applies, followed by tempo.
+  const likedAlbumMate = song(3, { album: "Fav", artist: "Band", genre: "Rock", loved: true, playCount: 5, lastPlayed: 1e9 });
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { album: "Fav", artist: "Band", playCount: 0, grit: 56, punch: 56, density: 56, bpm: 122 },
+      { targets: [{ hardness: 56, bpm: 122 }], direction: "up", baseHardness: 50, forgottenAlbums: true },
+      [likedAlbumMate],
+    ),
+    "building up · same tempo",
+  );
+
+  // Less than 2 above base (or unmeasured) must not say "building up".
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 51, punch: 51, density: 51, bpm: 121 },
+      { targets: [{ hardness: 53, bpm: 121.2 }], direction: "up", baseHardness: 50 },
+    ),
+    "same tempo",
+  );
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 45, punch: 45, density: 45, bpm: 180 },
+      { targets: [{ hardness: 53, bpm: 121.2 }], direction: "up", baseHardness: 50 },
+    ),
+    "from your library",
+  );
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: null, punch: null, density: null, bpm: null },
+      { targets: [{ hardness: 56, bpm: 122 }], direction: "up", baseHardness: 50 },
+    ),
+    "from your library",
+  );
+
+  // Wind down: at least 2 below base -> "winding down", less than 2 -> omitted.
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 48, punch: 48, density: 48, bpm: 114 },
+      { targets: [{ hardness: 47, bpm: 118 }], direction: "down", baseHardness: 50 },
+    ),
+    "winding down · −6 BPM",
+  );
+  assert.equal(
+    only(
+      { grit: 50, punch: 50, density: 50, bpm: 120 },
+      { grit: 49, punch: 49, density: 49, bpm: 180 },
+      { targets: [{ hardness: 47, bpm: 118 }], direction: "down", baseHardness: 50 },
+    ),
+    "from your library",
+  );
+});
+
+test("100k-track performance smoke test with per-position targets completes under 250 ms", () => {
+  const lib = Array.from({ length: 100_000 }, (_, i) => ({
+    id: i + 1,
+    artist: `Artist ${i % 2000}`,
+    albumArtist: null,
+    genre: i % 3 === 0 ? "Metal; Doom" : i % 3 === 1 ? "Electronic" : "Jazz",
+    year: 1970 + (i % 56),
+    rating: i % 11,
+    playCount: i % 50,
+    lastPlayed: null,
+    loved: i % 7 === 0,
+    bpm: 70 + (i % 110),
+    grit: i % 101,
+    punch: (i * 7) % 101,
+    density: (i * 13) % 101,
+  }));
+  const targets = Array.from({ length: 10 }, (_, i) => curveTarget("up", 40, 110, i + 1));
+  const t0 = performance.now();
+  const res = pickWithReasons(lib, {
+    ...options,
+    count: 10,
+    weights: PRESETS.guitars,
+    targets,
+    direction: "up",
+    baseHardness: 40,
+    random: () => 0.5,
+  });
+  const ms = performance.now() - t0;
+  assert.equal(res.length, 10);
+  assert.equal(new Set(res.map((r) => r.id)).size, 10);
+  assert.ok(ms < 250, `100k targeted pick took ${ms.toFixed(1)} ms (budget < 250 ms)`);
+});
+
+test("Build up and Wind down in main.js track n across batches, removals, skips, nudges, direction changes, resets, More like this, and turning off", async (t) => {
+  const realRandom = Math.random;
+  Math.random = () => 0.5;
+  t.after(() => {
+    Math.random = realRandom;
+    deactivate();
+  });
+
+  const now = Date.now() / 1000;
+  const lib = [
+    song(1, { grit: 40, punch: 40, density: 40, bpm: 100, artist: "Seed 1" }),
+    song(2, { grit: 80, punch: 80, density: 80, bpm: 140, artist: "Seed 2", lastPlayed: now }),
+    song(999, { grit: 40, punch: 40, density: 40, bpm: 100, artist: "User Song" }),
+    ...Array.from({ length: 101 }, (_, h) => song(100 + h, { grit: h, punch: h, density: h, bpm: null, artist: `Band ${h}` })),
+  ];
+  const q = { trackIds: [1, 999], current: 0, shuffle: false, repeat: "off" };
+  const enqueued = [];
+  const badges = [];
+  const savedKeys = [];
+  let onQueueCb;
+  let onNowPlayingCb;
+  let sidebarClick;
+  const values = { on: "1" };
+  const buttons = new Map();
+  let dirSelect = null;
+  let onCheckbox = null;
+  let nudgeInfo = null;
+
+  const makeEl = (tag, attrs = {}, kids = []) => {
+    const el = {
+      tagName: tag,
+      isConnected: true,
+      value: String(attrs.value ?? ""),
+      checked: !!attrs.checked,
+      disabled: false,
+      textContent: kids.filter((k) => typeof k === "string").join(""),
+      onchange: attrs.onchange,
+      _kids: kids,
+      addEventListener() {},
+      setAttribute() {},
+      replaceChildren(...c) {
+        for (const x of c) {
+          if (x?.tagName === "p" && !nudgeInfo) nudgeInfo = x;
+        }
+      },
+    };
+    if (tag === "select" && kids.some((k) => k?.textContent === "Keep it steady")) dirSelect = el;
+    if (tag === "label" && kids.includes("Keep adding songs when the queue runs low")) onCheckbox = kids[0];
+    return el;
+  };
+
+  const ctx = {
+    settings: {
+      get: (k) => values[k],
+      set: async (k, v) => {
+        values[k] = v;
+        savedKeys.push(k);
+      },
+    },
+    library: { tracks: async () => lib, onChange() {} },
+    player: {
+      queue: async () => ({ ...q, trackIds: [...q.trackIds] }),
+      enqueue: async (ids, next, notes) => {
+        enqueued.push({ ids: [...ids], next: !!next, notes });
+        if (next && q.current !== null) q.trackIds.splice(q.current + 1, 0, ...ids);
+        else q.trackIds.push(...ids);
+      },
+      remove: async (indices) => {
+        for (const i of [...indices].sort((a, b) => b - a)) {
+          if (q.current !== null && i > q.current) q.trackIds.splice(i, 1);
+        }
+      },
+      play: async (ids, idx = 0) => {
+        q.trackIds = [...ids];
+        q.current = idx;
+      },
+      onQueue: (fn) => (onQueueCb = fn),
+      onNowPlaying: (fn) => (onNowPlayingCb = fn),
+      onListened() {},
+    },
+    ui: {
+      addSidebarItem: ({ onClick }) => ((sidebarClick = onClick), { setBadge: (b) => badges.push(b), remove() {} }),
+      addTrackMenuItem: () => ({ remove() {} }),
+      addSettingsSection() {},
+      toast() {},
+      h: (tag, attrs = {}, ...kids) => {
+        const walk = (arr) => {
+          for (const k of arr) {
+            if (k?._btn) buttons.set(k._btn, k._click);
+            else if (k?._kids) walk(k._kids);
+          }
+        };
+        walk(kids);
+        return makeEl(tag, attrs, kids);
+      },
+      button: (label, onclick) => ({ _btn: label, _click: onclick, disabled: false }),
+      modal: () => ({ body: makeEl("div"), footer: makeEl("div"), close() {} }),
+    },
+  };
+
+  const tick = () => new Promise((r) => setTimeout(r, 15));
+  const fireQueue = async () => (onQueueCb(), await tick());
+
+  activate(ctx);
+  await tick();
+  await fireQueue();
+  assert.equal(badges.at(-1), "on");
+
+  sidebarClick();
+  await tick();
+  assert.ok(dirSelect, "Direction select is rendered in the panel");
+  assert.deepEqual(
+    dirSelect._kids.map((o) => o.textContent),
+    ["Keep it steady", "Build up", "Wind down"],
+  );
+  assert.equal(dirSelect.value, "steady");
+  assert.equal(dirSelect.disabled, false);
+  assert.equal(nudgeInfo.textContent, "No live nudge active.");
+
+  // Start "Build up" from track 1 (hardness 40, BPM 100); user pick 999 stays.
+  dirSelect.value = "up";
+  dirSelect.onchange({ target: dirSelect });
+  await tick();
+  assert.equal(badges.at(-1), "on · ↗");
+  assert.equal(nudgeInfo.textContent, "Building up");
+  assert.deepEqual(q.trackIds, [1, 999]);
+  assert.deepEqual(savedKeys, [], "direction is never saved to settings");
+
+  await fireQueue();
+  assert.deepEqual(enqueued.at(-1).ids, [143, 146, 149, 152, 155, 158, 161, 164, 167, 170]);
+  for (const id of enqueued.at(-1).ids) {
+    assert.ok(enqueued.at(-1).notes[id].startsWith("building up"), enqueued.at(-1).notes[id]);
+  }
+  assert.equal(nudgeInfo.textContent, "Building up");
+  await fireQueue();
+
+  // Removing 4 upcoming auto-added songs moves n back from 10 to 6, so the next batch resumes at n = 7 (61).
+  q.trackIds.splice(8, 4);
+  await fireQueue();
+  assert.deepEqual(enqueued.at(-1).ids.slice(0, 6), [161, 164, 167, 170, 173, 176]);
+  assert.equal(nudgeInfo.textContent, "Building up, as far as it goes");
+  await fireQueue();
+
+  // Skipping a song still counts as played: n stays at 16 (capped at 76), does not move back.
+  onNowPlayingCb(lib.find((x) => x.id === 143));
+  onNowPlayingCb(lib.find((x) => x.id === 146));
+  q.current = 10; // [1, 999, 143..167] played/playing; 7 songs remain ahead.
+  await fireQueue();
+  const afterSkipHardness = enqueued.at(-1).ids.map((id) => id - 100);
+  const avgAfterSkip = afterSkipHardness.reduce((a, b) => a + b, 0) / afterSkipHardness.length;
+  assert.ok(Math.abs(avgAfterSkip - 76) <= 6, `expected capped hardness ~76, got ${afterSkipHardness}`);
+  assert.equal(nudgeInfo.textContent, "Building up, as far as it goes");
+  await fireQueue();
+
+  // Nudge on top: "+15 Harder" replaces upcoming songs (rolling n back to 9 played) and adds +15 on top.
+  buttons.get("Harder")();
+  await tick();
+  assert.equal(badges.at(-1), "on · ↗", "direction arrow wins over nudge sign");
+  assert.equal(nudgeInfo.textContent, "Building up · Harder (+15)");
+  await fireQueue();
+  assert.deepEqual(enqueued.at(-1).ids.slice(0, 3), [185, 188, 191]);
+  assert.equal(nudgeInfo.textContent, "Building up, as far as it goes · Harder (+15)");
+  await fireQueue();
+
+  // Changing direction to "Wind down" starts from what is playing now (track 2: 80, 140 BPM) and keeps user pick 999.
+  q.trackIds[10] = 2;
+  q.trackIds.splice(11, 0, 999);
+  dirSelect.value = "down";
+  dirSelect.onchange({ target: dirSelect });
+  await tick();
+  assert.equal(badges.at(-1), "on · ↘", "wind down arrow wins over +15 nudge sign");
+  assert.equal(nudgeInfo.textContent, "Winding down · Harder (+15)");
+  assert.equal(q.trackIds.length, 12);
+  assert.equal(q.trackIds[11], 999, "user-queued song stays on direction change");
+  await fireQueue();
+  assert.deepEqual(enqueued.at(-1).ids.slice(0, 3), [192, 189, 186]);
+  await fireQueue();
+
+  // Reset sets direction back to steady and clears nudges.
+  buttons.get("Reset")();
+  await tick();
+  assert.equal(dirSelect.value, "steady");
+  assert.equal(badges.at(-1), "on");
+  assert.equal(nudgeInfo.textContent, "No live nudge active.");
+  await fireQueue();
+  await fireQueue();
+
+  // "More like this" sets direction back to steady.
+  dirSelect.value = "up";
+  dirSelect.onchange({ target: dirSelect });
+  await tick();
+  assert.equal(badges.at(-1), "on · ↗");
+  await fireQueue();
+  await fireQueue();
+  buttons.get("More like this")();
+  await tick();
+  assert.equal(dirSelect.value, "steady");
+  assert.equal(badges.at(-1), "on");
+  assert.equal(nudgeInfo.textContent, "No live nudge active.");
+  await fireQueue();
+
+  // Turning the plugin off resets direction to steady and disables the select.
+  dirSelect.value = "down";
+  dirSelect.onchange({ target: dirSelect });
+  await tick();
+  assert.equal(badges.at(-1), "on · ↘");
+  await fireQueue();
+  await fireQueue();
+  onCheckbox.checked = false;
+  onCheckbox.onchange({ target: onCheckbox });
+  await tick();
+  assert.equal(dirSelect.value, "steady");
+  assert.equal(dirSelect.disabled, true);
+  assert.equal(badges.at(-1), "");
+  assert.equal(nudgeInfo.textContent, "No live nudge active.");
+
+  // Turning back on keeps direction steady and re-enables the select.
+  onCheckbox.checked = true;
+  onCheckbox.onchange({ target: onCheckbox });
+  await tick();
+  assert.equal(dirSelect.value, "steady");
+  assert.equal(dirSelect.disabled, false);
+  assert.equal(badges.at(-1), "on");
+});
+
+test("Direction appears only in the panel (not Settings), starts disabled when off, and resets after a restart", async (t) => {
+  const manifest = { id: "endless", name: "Endless queue", version: "1.0.0", main: "main.js" };
+  const lib = songs(25, (id) => ({ grit: 40 + id, punch: 40 + id, density: 40 + id, bpm: 100 + id }));
+  const q = { trackIds: [1], current: 0, shuffle: false, repeat: "off" };
+  const saved = {};
+  const wait = () => new Promise((r) => setTimeout(r, 100));
+
+  const boot = async (initialSettings) => {
+    const { port1: host, port2 } = new MessageChannel();
+    const ops = [];
+    const answers = {
+      "library.tracks": () => lib,
+      "player.queue": () => ({ ...q, trackIds: [...q.trackIds] }),
+      "player.enqueue": (ids) => void q.trackIds.push(...ids),
+      "player.remove": (indices) => {
+        for (const i of [...indices].sort((a, b) => b - a)) {
+          if (q.current !== null && i > q.current) q.trackIds.splice(i, 1);
+        }
+      },
+      "settings.set": (key, value) => void (saved[key] = value),
+    };
+    host.onmessage = ({ data }) => {
+      if (data.ops) ops.push(...data.ops);
+      if (data.call) host.postMessage({ reply: data.id, ok: true, value: answers[data.call](...data.args) });
+    };
+    await createRuntime(port2, { manifest, settings: initialSettings, main: "main.js" }, async () => ({ activate, deactivate })).start();
+    return { host, port2, ops };
+  };
+
+  const r1 = await boot({ on: "0" });
+  t.after(() => (deactivate(), r1.host.close(), r1.port2.close()));
+
+  // Settings section must NOT include Direction.
+  r1.host.postMessage({ event: "section", index: 0, key: "s1" });
+  await wait();
+  const settingsWords = r1.ops.flatMap((op) => (op[0] === "add" || op[0] === "set" ? op[2] : [])).filter((k) => typeof k === "string");
+  assert.ok(!settingsWords.includes("Direction"));
+  assert.ok(!settingsWords.includes("Build up"));
+  assert.ok(!settingsWords.includes("Wind down"));
+
+  // Sidebar panel MUST include Direction with matching label/select styles, disabled while off.
+  const opsBeforePanel = r1.ops.length;
+  const sidebarOp = r1.ops.find(([kind]) => kind === "sidebar");
+  r1.host.postMessage({ event: "sidebar", id: sidebarOp[1] });
+  await wait();
+  const panelOps = r1.ops.slice(opsBeforePanel);
+  const panelWords = panelOps.flatMap((op) => (op[0] === "add" || op[0] === "set" ? op[2] : [])).filter((k) => typeof k === "string");
+  for (const w of ["Direction", "Keep it steady", "Build up", "Wind down"]) assert.ok(panelWords.includes(w), w);
+
+  const dirSpanOp = panelOps.find(([kind, , kids]) => kind === "add" && Array.isArray(kids) && kids.length === 1 && kids[0] === "Direction");
+  const dirRowOp = panelOps.find(([kind, , kids]) => kind === "add" && Array.isArray(kids) && kids[0] === dirSpanOp[1]);
+  const dirSelectId = dirRowOp[2][1];
+  assert.ok(panelOps.some(([kind, id, name, val]) => kind === "attr" && id === dirSpanOp[1] && name === "style" && val.includes("width: 9.6em")));
+  assert.ok(panelOps.some(([kind, id, name, val]) => kind === "attr" && id === dirSelectId && name === "style" && val.includes("flex: 0 1 auto")));
+  assert.ok(panelOps.some(([kind, id, name, val]) => kind === "prop" && id === dirSelectId && name === "disabled" && val === true));
+
+  // Turn on, pick "Build up", confirm enabled + badge + never saved.
+  const onLabelOp = panelOps.find(([kind, , kids]) => kind === "add" && Array.isArray(kids) && kids[1] === "Keep adding songs when the queue runs low");
+  const opsBeforeOn = r1.ops.length;
+  r1.host.postMessage({ event: "dom", id: onLabelOp[2][0], type: "change", checked: true });
+  await wait();
+  assert.ok(r1.ops.slice(opsBeforeOn).some(([kind, id, name, val]) => kind === "prop" && id === dirSelectId && name === "disabled" && val === false));
+
+  const opsBeforeDir = r1.ops.length;
+  r1.host.postMessage({ event: "dom", id: dirSelectId, type: "change", value: "up" });
+  await wait();
+  assert.ok(r1.ops.slice(opsBeforeDir).some(([kind, id, text]) => kind === "badge" && id === sidebarOp[1] && text === "on · ↗"));
+  assert.deepEqual(Object.keys(saved), ["on"]);
+
+  // Restart: fresh activate() starts steady again.
+  deactivate();
+  r1.host.close();
+  r1.port2.close();
+  const r2 = await boot({ ...saved });
+  t.after(() => (r2.host.close(), r2.port2.close()));
+  await wait();
+  const sidebarOp2 = r2.ops.find(([kind]) => kind === "sidebar");
+  const badges2 = r2.ops.filter(([kind, id]) => kind === "badge" && id === sidebarOp2[1]).map((op) => op[2]);
+  assert.equal(badges2.at(-1), "on");
+});
+
+test("Build up anchors from hardnessTarget when target mode is on, and unmeasured songs do not make the climb jump", async (t) => {
+  const realRandom = Math.random;
+  Math.random = () => 0.5;
+  t.after(() => {
+    Math.random = realRandom;
+    deactivate();
+  });
+
+  const now = Date.now() / 1000;
+  // Seed 1 has hardness 80, but hardnessMode is "target" with hardnessTarget = 20.
+  const lib = [
+    song(1, { grit: 80, punch: 80, density: 80, bpm: 120, artist: "Seed" }),
+    song(500, { grit: null, punch: null, density: null, bpm: null, artist: "Unmeasured", loved: true, rating: 10 }),
+    ...Array.from({ length: 101 }, (_, h) => song(100 + h, { grit: h, punch: h, density: h, bpm: null, artist: `Band ${h}`, lastPlayed: h === 23 ? now : null })),
+  ];
+  const q = { trackIds: [1], current: 0, shuffle: false, repeat: "off" };
+  const enqueued = [];
+  let onQueueCb;
+  let sidebarClick;
+  let dirSelect = null;
+  const values = { on: "1", hardnessMode: "target", hardnessTarget: "20" };
+
+  const makeEl = (tag, attrs = {}, kids = []) => {
+    const el = {
+      tagName: tag,
+      isConnected: true,
+      value: String(attrs.value ?? ""),
+      checked: !!attrs.checked,
+      disabled: false,
+      textContent: kids.filter((k) => typeof k === "string").join(""),
+      onchange: attrs.onchange,
+      _kids: kids,
+      addEventListener() {},
+      setAttribute() {},
+      replaceChildren() {},
+    };
+    if (tag === "select" && kids.some((k) => k?.textContent === "Keep it steady")) dirSelect = el;
+    return el;
+  };
+
+  const ctx = {
+    settings: { get: (k) => values[k], set: async (k, v) => void (values[k] = v) },
+    library: { tracks: async () => lib, onChange() {} },
+    player: {
+      queue: async () => ({ ...q, trackIds: [...q.trackIds] }),
+      enqueue: async (ids) => {
+        enqueued.push([...ids]);
+        q.trackIds.push(...ids);
+      },
+      remove: async (indices) => {
+        for (const i of [...indices].sort((a, b) => b - a)) {
+          if (q.current !== null && i > q.current) q.trackIds.splice(i, 1);
+        }
+      },
+      onQueue: (fn) => (onQueueCb = fn),
+      onNowPlaying() {},
+      onListened() {},
+    },
+    ui: {
+      addSidebarItem: ({ onClick }) => ((sidebarClick = onClick), { setBadge() {}, remove() {} }),
+      addTrackMenuItem: () => ({ remove() {} }),
+      addSettingsSection() {},
+      toast() {},
+      h: (tag, attrs = {}, ...kids) => makeEl(tag, attrs, kids),
+      button: () => ({ disabled: false }),
+      modal: () => ({ body: makeEl("div"), footer: makeEl("div"), close() {} }),
+    },
+  };
+
+  const tick = () => new Promise((r) => setTimeout(r, 15));
+  const fireQueue = async () => (onQueueCb(), await tick());
+
+  activate(ctx);
+  await tick();
+  await fireQueue();
+  sidebarClick();
+  await tick();
+
+  dirSelect.value = "up";
+  dirSelect.onchange({ target: dirSelect });
+  await tick();
+  await fireQueue();
+  // Base anchored from hardnessTarget (20): steps 1..10 target 23, 26, 29, 32, 35, 38, 41, 44, 47, 50.
+  // Track 123 was recently played, so step 1 picks nearby (122 or 124), and steps 2..10 pick exact 126..150.
+  const batch1 = enqueued.at(-1);
+  assert.deepEqual(batch1.slice(1), [126, 129, 132, 135, 138, 141, 144, 147, 150]);
+  await fireQueue();
+
+  // Even after advancing onto an unmeasured track in the queue, batch 2 continues smoothly at n = 11 (20 + 33 = 53) and n = 12 (56).
+  q.trackIds.splice(1, 0, 500);
+  q.current = 2; // track 500 played, batch1[0] playing, 9 songs ahead (< 10).
+  await fireQueue();
+  assert.deepEqual(enqueued.at(-1).slice(0, 2), [153, 156]);
 });

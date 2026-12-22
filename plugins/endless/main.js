@@ -1,6 +1,6 @@
 // Endless queue plugin: watches the queue and tops it up before it runs out.
 
-import { genresOf, hardnessOf, pickWithReasons, PRESETS } from "./picker.js";
+import { curveAtEnd, curveTarget, genresOf, hardnessOf, pickWithReasons, PRESETS } from "./picker.js";
 
 /** @typedef {import("../../src/plugin-api").PluginContext} PluginContext */
 
@@ -18,6 +18,12 @@ const PRESET_LABELS = [
   ["drums", "Hard-hitting drums"],
   ["dense", "Loud & dense"],
   ["custom", "Custom"],
+];
+
+const DIRECTION_LABELS = [
+  ["steady", "Keep it steady"],
+  ["up", "Build up"],
+  ["down", "Wind down"],
 ];
 
 let timer = 0;
@@ -47,6 +53,19 @@ export function activate(ctx) {
   let nudgeTempo = 1;
   let nudgeBaseHardness = null;
   let nudgeBaseBpm = null;
+
+  /** Session-only direction curve state (never persisted). */
+  /** @type {"steady" | "up" | "down"} */
+  let direction = "steady";
+  /** @type {number | null} */
+  let curveBaseHardness = null;
+  /** @type {number | null} */
+  let curveBaseBpm = null;
+  let curveStep = 0;
+  /** Upcoming auto-added tracks belonging to the active curve (subset of `autoCounts`). */
+  const curveAutoCounts = new Map();
+  /** Counts of trackIds in `q.trackIds[0..q.current]` at the last reconcile during a curve. */
+  const lastPlayedCounts = new Map();
 
   const isOn = () => settings.get("on") === "1";
   const forgottenAlbums = () => settings.get("forgottenAlbums") === "1";
@@ -86,12 +105,32 @@ export function activate(ctx) {
     }, 3000);
   };
 
+  const snapshotPlayed = (q) => {
+    lastPlayedCounts.clear();
+    if (q.current === null || !q.trackIds.length) return;
+    const end = Math.min(q.current, q.trackIds.length - 1);
+    for (let i = 0; i <= end; i++) {
+      const id = q.trackIds[i];
+      lastPlayedCounts.set(id, (lastPlayedCounts.get(id) ?? 0) + 1);
+    }
+  };
+
   const reconcileAutoCounts = (q) => {
     if (q.current === null || !q.trackIds.length) {
       autoCounts.clear();
+      if (curveAutoCounts.size) {
+        let removed = 0;
+        for (const n of curveAutoCounts.values()) removed += n;
+        curveStep = Math.max(0, curveStep - removed);
+        curveAutoCounts.clear();
+      }
+      lastPlayedCounts.clear();
       return;
     }
-    if (!autoCounts.size) return;
+    if (!autoCounts.size && !curveAutoCounts.size) {
+      if (direction !== "steady") snapshotPlayed(q);
+      return;
+    }
     const present = new Map();
     for (let i = q.current + 1; i < q.trackIds.length; i++) {
       const id = q.trackIds[i];
@@ -101,6 +140,30 @@ export function activate(ctx) {
       const kept = Math.min(count, present.get(id) ?? 0);
       if (kept > 0) autoCounts.set(id, kept);
       else autoCounts.delete(id);
+    }
+    if (curveAutoCounts.size) {
+      const nowPlayed = new Map();
+      const end = Math.min(q.current, q.trackIds.length - 1);
+      for (let i = 0; i <= end; i++) {
+        const id = q.trackIds[i];
+        nowPlayed.set(id, (nowPlayed.get(id) ?? 0) + 1);
+      }
+      let removed = 0;
+      for (const [id, count] of curveAutoCounts) {
+        const kept = Math.min(count, present.get(id) ?? 0);
+        const dropped = count - kept;
+        if (dropped > 0) {
+          const newlyPlayed = Math.max(0, (nowPlayed.get(id) ?? 0) - (lastPlayedCounts.get(id) ?? 0));
+          removed += Math.max(0, dropped - newlyPlayed);
+        }
+        if (kept > 0) curveAutoCounts.set(id, kept);
+        else curveAutoCounts.delete(id);
+      }
+      if (removed > 0) curveStep = Math.max(0, curveStep - removed);
+      lastPlayedCounts.clear();
+      for (const [id, c] of nowPlayed) lastPlayedCounts.set(id, c);
+    } else if (direction !== "steady") {
+      snapshotPlayed(q);
     }
   };
 
@@ -119,8 +182,26 @@ export function activate(ctx) {
     return indices;
   };
 
-  const recordAutoAdded = (ids) => {
-    for (const id of ids) autoCounts.set(id, (autoCounts.get(id) ?? 0) + 1);
+  const recordAutoAdded = (ids, forCurve = false) => {
+    for (const id of ids) {
+      autoCounts.set(id, (autoCounts.get(id) ?? 0) + 1);
+      if (forCurve) curveAutoCounts.set(id, (curveAutoCounts.get(id) ?? 0) + 1);
+    }
+    if (forCurve) curveStep += ids.length;
+  };
+
+  const atCurveEnd = () =>
+    direction !== "steady" &&
+    curveBaseHardness !== null &&
+    curveAtEnd(direction, curveBaseHardness, curveBaseBpm, curveStep, nudgeHardness, nudgeTempo);
+
+  const curvePickOpts = (count) => {
+    if (direction === "steady" || curveBaseHardness === null) return {};
+    const targets = [];
+    for (let i = 1; i <= count; i++) {
+      targets.push(curveTarget(direction, curveBaseHardness, curveBaseBpm, curveStep + i, nudgeHardness, nudgeTempo));
+    }
+    return { targets, direction, baseHardness: curveBaseHardness };
   };
 
   const pickOpts = (q, extra = {}) => ({
@@ -149,14 +230,24 @@ export function activate(ctx) {
       awaiting = null;
       clearTimeout(timer);
     }
+    const stepBefore = curveStep;
     reconcileAutoCounts(q);
+    if (curveStep !== stepBefore) redrawAll();
     if (!isOn() || stopped || q.current === null || q.repeat !== "off") return;
     if (q.trackIds.length - 1 - q.current >= AHEAD) return;
-    const picked = pickWithReasons(await getTracks(), pickOpts(q));
+    const tracks = await getTracks();
+    if (!isOn() || stopped) return;
+    if (direction !== "steady" && curveBaseHardness === null) {
+      await anchorCurve(q);
+      if (!isOn() || stopped) return;
+    }
+    const forCurve = direction !== "steady" && curveBaseHardness !== null;
+    const picked = pickWithReasons(tracks, pickOpts(q, curvePickOpts(AHEAD)));
     if (!picked.length || !isOn() || stopped) return;
     const ids = picked.map((p) => p.id);
     const notes = Object.fromEntries(picked.map((p) => [p.id, p.why]));
-    recordAutoAdded(ids);
+    recordAutoAdded(ids, forCurve);
+    if (forCurve) redrawAll();
     // The player adds them a moment after enqueue() returns.
     const prevLen = q.trackIds.length;
     armAwaiting((nextQ) => nextQ.trackIds.length !== prevLen);
@@ -182,6 +273,8 @@ export function activate(ctx) {
 
   const badgeText = () => {
     if (!isOn()) return "";
+    if (direction === "up") return "on · ↗";
+    if (direction === "down") return "on · ↘";
     if (nudgeHardness > 0 || nudgeTempo > 1.01) return "on · +";
     if (nudgeHardness < 0 || nudgeTempo < 0.99) return "on · −";
     return "on";
@@ -193,7 +286,22 @@ export function activate(ctx) {
     else if (nudgeHardness < 0) parts.push(`Softer (${nudgeHardness})`);
     if (nudgeTempo > 1.01) parts.push(`Faster (+${Math.round((nudgeTempo - 1) * 100)}%)`);
     else if (nudgeTempo < 0.99) parts.push(`Slower (−${Math.round((1 - nudgeTempo) * 100)}%)`);
+    if (direction !== "steady") {
+      const head =
+        (direction === "up" ? "Building up" : "Winding down") +
+        (atCurveEnd() ? ", as far as it goes" : "");
+      return parts.length ? `${head} · ${parts.join(", ")}` : head;
+    }
     return parts.length ? `Nudge: ${parts.join(", ")}` : "No live nudge active.";
+  };
+
+  const clearCurve = () => {
+    direction = "steady";
+    curveBaseHardness = null;
+    curveBaseBpm = null;
+    curveStep = 0;
+    curveAutoCounts.clear();
+    lastPlayedCounts.clear();
   };
 
   const clearNudges = () => {
@@ -201,12 +309,18 @@ export function activate(ctx) {
     nudgeTempo = 1;
     nudgeBaseHardness = null;
     nudgeBaseBpm = null;
+    clearCurve();
   };
 
   const replaceAutoUpcoming = async (q) => {
     const indices = upcomingAutoIndices(q);
     if (indices.length && ctx.player.remove) {
+      let removedCurve = 0;
+      for (const n of curveAutoCounts.values()) removedCurve += n;
+      if (removedCurve > 0) curveStep = Math.max(0, curveStep - removedCurve);
       autoCounts.clear();
+      curveAutoCounts.clear();
+      if (removedCurve > 0) redrawAll();
       // Let the resulting `onQueue` event drive `topUp()` against the fresh post-removal queue.
       const prevLen = q.trackIds.length;
       armAwaiting((nextQ) => nextQ.trackIds.length !== prevLen);
@@ -216,7 +330,7 @@ export function activate(ctx) {
     }
   };
 
-  const anchorFromQueue = async (q) => {
+  const readAnchor = async (q) => {
     const tracks = await getTracks();
     const curId = q.current !== null ? q.trackIds[q.current] : undefined;
     const tailId = q.trackIds[q.trackIds.length - 1];
@@ -227,12 +341,40 @@ export function activate(ctx) {
       if (tailId !== undefined && tracks[i].id === tailId) tailTrack = tracks[i];
     }
     const w = weights();
-    if (nudgeBaseHardness === null) {
-      nudgeBaseHardness = hardnessOf(curTrack, w) ?? hardnessOf(tailTrack, w) ?? 50;
+    return {
+      hardness: hardnessOf(curTrack, w) ?? hardnessOf(tailTrack, w) ?? 50,
+      bpm: (curTrack?.bpm && curTrack.bpm > 0 ? curTrack.bpm : null) ?? (tailTrack?.bpm && tailTrack.bpm > 0 ? tailTrack.bpm : null),
+    };
+  };
+
+  const anchorFromQueue = async (q) => {
+    if (nudgeBaseHardness !== null && nudgeBaseBpm !== null) return;
+    const a = await readAnchor(q);
+    if (nudgeBaseHardness === null) nudgeBaseHardness = a.hardness;
+    if (nudgeBaseBpm === null) nudgeBaseBpm = a.bpm;
+  };
+
+  const anchorCurve = async (q) => {
+    const a = await readAnchor(q);
+    const t = hardnessTarget();
+    curveBaseHardness = hardnessMode() === "target" ? (Number.isFinite(t) ? t : 50) : a.hardness;
+    curveBaseBpm = a.bpm;
+  };
+
+  const setDirection = async (next) => {
+    const val = next === "up" || next === "down" ? next : "steady";
+    if (val === direction) return;
+    const q = await ctx.player.queue();
+    reconcileAutoCounts(q);
+    clearCurve();
+    direction = val;
+    if (direction !== "steady" && q.trackIds.length) {
+      snapshotPlayed(q);
+      await anchorCurve(q);
     }
-    if (nudgeBaseBpm === null) {
-      nudgeBaseBpm = (curTrack?.bpm && curTrack.bpm > 0 ? curTrack.bpm : null) ?? (tailTrack?.bpm && tailTrack.bpm > 0 ? tailTrack.bpm : null);
-    }
+    showState();
+    redrawAll();
+    if (isOn()) await replaceAutoUpcoming(q);
   };
 
   const applyNudge = async (kind) => {
@@ -416,6 +558,7 @@ export function activate(ctx) {
 
     let nudgeInfo = null;
     let mltBtn = null;
+    let dirSelect = null;
     const nudgeBtns = [];
     if (includeNudges) {
       mltBtn = ui.button("More like this", async () => {
@@ -424,6 +567,15 @@ export function activate(ctx) {
           await startMoreLikeThis(q.trackIds[q.current]);
         }
       });
+      dirSelect = h(
+        "select",
+        {
+          class: "input",
+          style: SELECT_STYLE,
+          onchange: (e) => void setDirection(e.target.value),
+        },
+        ...DIRECTION_LABELS.map(([value, text]) => h("option", { value, ...(value === direction ? { selected: true } : {}) }, text)),
+      );
       for (const [label, kind] of [
         ["Softer", "softer"],
         ["Harder", "harder"],
@@ -436,6 +588,7 @@ export function activate(ctx) {
       nudgeInfo = h("p", { class: "muted" }, nudgeSummary());
       children.push(
         h("div", { class: "row" }, mltBtn),
+        h("label", { class: "row", style: "flex-wrap: nowrap" }, h("span", { style: LABEL_STYLE }, "Direction"), dirSelect),
         h("div", { class: "row" }, ...nudgeBtns),
         nudgeInfo,
       );
@@ -474,6 +627,10 @@ export function activate(ctx) {
       targetRow.setAttribute("style", following ? "opacity: 0.45" : "");
       targetRow.setAttribute("title", following ? "Not used while matching the queue. Move it to choose the hardness yourself." : "");
       if (nudgeInfo) nudgeInfo.textContent = nudgeSummary();
+      if (dirSelect) {
+        dirSelect.value = direction;
+        dirSelect.disabled = !isOn();
+      }
       for (const b of nudgeBtns) b.disabled = !isOn();
       if (mltBtn) {
         const q = await ctx.player.queue();
