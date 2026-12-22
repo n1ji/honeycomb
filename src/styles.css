@@ -8,7 +8,7 @@
   --text: #e7e7e9;
   --muted: #9b9ca3;
   --border: #34353b;
-  --mark-empty: #34353b;
+  --mark-empty: #4a4b53;
   --row-alt: rgba(255, 255, 255, 0.022);
   --hover: rgba(255, 255, 255, 0.055);
   --shadow: rgba(0, 0, 0, 0.5);
@@ -38,7 +38,7 @@
   --text: #dfe6ee;
   --muted: #8392a5;
   --border: #223043;
-  --mark-empty: #223043;
+  --mark-empty: #3d506a;
   --row-alt: rgba(255, 255, 255, 0.02);
   --hover: rgba(255, 255, 255, 0.05);
   --shadow: rgba(0, 0, 0, 0.6);
@@ -954,6 +954,7 @@ body.resizing {
 
 .tl-row.selected {
   background: var(--selection);
+  --mark-empty: color-mix(in srgb, var(--text) 30%, transparent);
 }
 
 .tl-row.playing {
