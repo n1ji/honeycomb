@@ -1,4 +1,5 @@
-import { api, Playlist, QueueState, RemoteQueue, RemoteState, Server, Signal, Tick, Track } from "./api";
+import { api, Playlist, QueueState, RemoteQueue, RemoteState, Server, setQueueActionHook, Signal, Tick, Track } from "./api";
+import { QueueNote, QueueNoteStore } from "./queuenotes";
 import { artistOf, collator } from "./track";
 
 export { artistOf, collator };
@@ -69,6 +70,7 @@ class Store {
   private cache: SortCache | null = null;
 
   queue: QueueState = { trackIds: [], current: null, shuffle: false, repeat: "off", volume: 0.8, error: null };
+  private queueNotes = new QueueNoteStore();
   remoteQueue: RemoteQueue | null = null;
   tick: Tick = { trackId: null, position: 0, duration: 0, playing: false };
   signal: Signal | null = null;
@@ -364,9 +366,22 @@ class Store {
     this.emit("remoteQueue");
   }
 
+  queueNote(id: number): QueueNote | undefined {
+    return this.queueNotes.get(id);
+  }
+
+  setQueueNotes(notes: Map<number, string>, source?: string) {
+    if (this.queueNotes.set(notes, source)) this.emit("queue");
+  }
+
+  clearQueueNotes(ids?: readonly number[]) {
+    if (this.queueNotes.clear(ids)) this.emit("queue");
+  }
+
   setQueue(q: Omit<QueueState, "trackIds"> & { trackIds?: number[] }) {
     const listChanged = q.trackIds !== undefined;
     this.queue = { ...q, trackIds: q.trackIds ?? this.queue.trackIds };
+    if (listChanged) this.queueNotes.reconcile(this.queue.trackIds);
     if (this.remoteQueue && (this.queue.trackIds.length > 0 || this.queue.current !== null)) {
       this.remoteQueue = null;
       this.emit("remoteQueue");
@@ -467,3 +482,8 @@ export class SortCache {
 }
 
 export const store = new Store();
+
+setQueueActionHook((kind, trackIds) => {
+  if (kind === "load") store.clearQueueNotes();
+  else store.clearQueueNotes(trackIds);
+});

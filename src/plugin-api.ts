@@ -147,8 +147,18 @@ export interface PluginContext {
     show(id: number): Promise<void>;
   };
   player: {
-    play(trackIds: number[], index?: number): Promise<void>;
-    enqueue(trackIds: number[], next?: boolean): Promise<void>;
+    /**
+     * Replace the queue and start at `index`. Optional `notes` maps track ids
+     * in `trackIds` to short plain-text notes (up to 60 characters) shown under
+     * those songs in Next Up while they stay in the queue.
+     */
+    play(trackIds: number[], index?: number, notes?: Record<number, string>): Promise<void>;
+    /**
+     * Add tracks to the queue (right after the current song when `next` is
+     * true). Optional `notes` maps track ids in `trackIds` to short plain-text
+     * notes (up to 60 characters) shown under those songs in Next Up.
+     */
+    enqueue(trackIds: number[], next?: boolean, notes?: Record<number, string>): Promise<void>;
     /** Remove upcoming tracks at the given 0-based queue indices (strictly after `current`). */
     remove(indices: number[]): Promise<void>;
     queue(): Promise<PluginQueue>;

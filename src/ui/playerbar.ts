@@ -1,4 +1,5 @@
 import { api, artUrl, Repeat, Track } from "../api";
+import { queueNoteTooltip } from "../queuenotes";
 import { store } from "../store";
 import { $, fmtTime, h, heart, stars } from "../util";
 import { saveSetting } from "./layout";
@@ -290,11 +291,13 @@ export function mountNowPlaying() {
       ...(next.length
         ? next.map((id, i) => {
             const nt = store.tracks.get(id);
+            const note = store.queueNote(id);
             return h(
               "div",
               { class: "np-next-item", title: "Play", onclick: () => run(() => api.cmd("jump", start + i)) },
               h("span", { class: "np-next-title" }, nt?.title ?? "?"),
               h("span", { class: "np-next-artist muted" }, nt?.artist ?? ""),
+              note ? h("span", { class: "np-next-note muted", title: queueNoteTooltip(note) }, note.text) : null,
             );
           })
         : offer

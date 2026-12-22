@@ -23,6 +23,7 @@ and uses it as the GitHub release notes.
 - Scrolling in Listening mode no longer stops when the library updates in the background.
 - Songs from a music server (Navidrome and other Subsonic or OpenSubsonic servers) now show the lyrics stored on the server, synced or plain, before falling back to LRCLIB. Your server's lyrics are used even when online lyrics lookup is turned off.
 - Your music server can now remember your queue and where you left off, so you can pick up the same queue on another device or next time you open Honeycomb. When your queue is empty, Next Up (and the player bar in Listening mode) offers a **Continue** button; turn it off anytime in Settings → Library.
+- **Endless queue** now follows the last three songs in your queue instead of just the last one, so the mood doesn't wander as easily (and if you put on something completely different, it switches straight to the new direction). Next Up also shows a short note under each song it picked so you can see why it's there.
 
 ## 0.3.0, 2026-11-30
 

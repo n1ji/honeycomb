@@ -414,9 +414,14 @@ export const api = {
   remoteUnpin: (ids: number[]) => invoke<void>("remote_unpin", { ids }),
   remoteQueue: () => invoke<RemoteQueue | null>("remote_queue"),
 
-  load: (trackIds: number[], index: number, position?: number) =>
-    invoke<void>("player_load", position === undefined ? { trackIds, index } : { trackIds, index, position }),
-  enqueue: (trackIds: number[], next: boolean) => invoke<void>("player_enqueue", { trackIds, next }),
+  load: (trackIds: number[], index: number, position?: number) => {
+    onQueueAction?.("load", trackIds);
+    return invoke<void>("player_load", position === undefined ? { trackIds, index } : { trackIds, index, position });
+  },
+  enqueue: (trackIds: number[], next: boolean) => {
+    onQueueAction?.("enqueue", trackIds);
+    return invoke<void>("player_enqueue", { trackIds, next });
+  },
   cmd: (cmd: string, value?: number) => invoke<void>("player_cmd", { cmd, value }),
   removeFromQueue: (indices: number[]) => invoke<void>("player_remove", { indices }),
   /** Move queue items so they sit together before index `to`. */
@@ -424,6 +429,12 @@ export const api = {
   eqInfo: () => invoke<EqInfo>("eq_info"),
   setEq: (eq: EqSettings) => invoke<void>("player_eq", { eq }),
 };
+
+let onQueueAction: ((kind: "load" | "enqueue", trackIds: number[]) => void) | null = null;
+
+export function setQueueActionHook(fn: ((kind: "load" | "enqueue", trackIds: number[]) => void) | null) {
+  onQueueAction = fn;
+}
 
 const artVersions = new Map<number, number>();
 

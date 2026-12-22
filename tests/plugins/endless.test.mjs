@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activate, deactivate } from "../../plugins/endless/main.js";
-import { FORGOTTEN_ALBUM_BONUS, hardnessOf, normalizeWeights, pick, PRESETS } from "../../plugins/endless/picker.js";
+import { FORGOTTEN_ALBUM_BONUS, hardnessOf, normalizeWeights, pick, pickWithReasons, PRESETS } from "../../plugins/endless/picker.js";
 import { createRuntime } from "../../src/plugin-runtime.js";
 
 const song = (id, more = {}) => ({ id, artist: `Artist ${id}`, albumArtist: null, genre: "Metal", year: 2000, rating: 0, playCount: 0, lastPlayed: null, loved: false, ...more });
@@ -705,4 +705,427 @@ test("ticking the forgottenAlbums checkbox saves the setting, syncs controls, an
   await wait();
   assert.equal(enqueued.length, 2);
   assert.equal(enqueued[1][0], 3, `expected boosted track 3 first, got ${enqueued[1]}`);
+});
+
+test("follows a 0.5 / 0.3 / 0.2 weighted reference of the last three songs, averaging each axis and tempo", () => {
+  // Oldest (0.2): (20, 60, 40) 100 BPM; Middle (0.3): (40, 40, 50) 120 BPM; Newest (0.5): (50, 50, 80) 110 BPM.
+  // Older avg: (32, 48, 46), dist to newest ~0.222 (<= 0.35), so all three blend to (41, 49, 63) and 111 BPM.
+  const lib = [
+    song(1, { grit: 20, punch: 60, density: 40, bpm: 100 }),
+    song(2, { grit: 40, punch: 40, density: 50, bpm: 120 }),
+    song(3, { grit: 50, punch: 50, density: 80, bpm: 110 }),
+    song(10, { grit: 41, punch: 49, density: 63, bpm: 111 }), // exact 0.5/0.3/0.2 reference
+    song(11, { grit: 50, punch: 50, density: 80, bpm: 110 }), // newest song only
+    song(12, { grit: 37, punch: 50, density: 57, bpm: 110 }), // unweighted average
+    song(13, { grit: 32, punch: 52, density: 51, bpm: 108 }), // reversed weights 0.2/0.3/0.5
+    song(14, { grit: 51, punch: 51, density: 51, bpm: 111 }), // same hardness (~50.9) but wrong per-axis shape
+  ];
+  const res = pickWithReasons(lib, { ...options, queue: [1, 2, 3], count: 1 });
+  assert.deepEqual(res, [{ id: 10, why: "similar sound · same tempo" }]);
+});
+
+test("missing sound or tempo values in the last three songs scale up the remaining weights", () => {
+  // Middle lacks sound: weights 0.5 and 0.2 scale to 5/7 and 2/7 -> (0.5*48 + 0.2*20) / 0.7 = 40.
+  const middleMissing = [
+    song(1, { grit: 20, punch: 20, density: 20 }),
+    song(2, { grit: null, punch: null, density: null }),
+    song(3, { grit: 48, punch: 48, density: 48 }),
+    song(10, { grit: 40, punch: 40, density: 40 }),
+    song(11, { grit: 48, punch: 48, density: 48 }),
+    song(12, { grit: 34, punch: 34, density: 34 }),
+  ];
+  assert.deepEqual(pick(middleMissing, { ...options, queue: [1, 2, 3], count: 1 }), [10]);
+
+  // Newest lacks sound: weights 0.3 and 0.2 scale to 0.6 and 0.4 -> 0.6*40 + 0.4*20 = 32.
+  const newestMissing = [
+    song(1, { grit: 20, punch: 20, density: 20 }),
+    song(2, { grit: 40, punch: 40, density: 40 }),
+    song(3, { grit: null, punch: null, density: null }),
+    song(10, { grit: 32, punch: 32, density: 32 }),
+    song(11, { grit: 30, punch: 30, density: 30 }),
+    song(12, { grit: 40, punch: 40, density: 40 }),
+  ];
+  assert.deepEqual(pick(newestMissing, { ...options, queue: [1, 2, 3], count: 1 }), [10]);
+
+  // Only two songs in queue: weights 0.5 and 0.3 scale to 5/8 and 3/8 -> 0.625*44 + 0.375*20 = 35.
+  const twoSongs = [
+    song(1, { grit: 20, punch: 20, density: 20 }),
+    song(2, { grit: 44, punch: 44, density: 44 }),
+    song(10, { grit: 35, punch: 35, density: 35 }),
+    song(11, { grit: 32, punch: 32, density: 32 }),
+    song(12, { grit: 44, punch: 44, density: 44 }),
+  ];
+  assert.deepEqual(pick(twoSongs, { ...options, queue: [1, 2], count: 1 }), [10]);
+
+  // Middle lacks BPM: (0.5*114 + 0.2*100) / 0.7 = 110.
+  const missingBpm = [
+    song(1, { bpm: 100 }),
+    song(2, { bpm: null }),
+    song(3, { bpm: 114 }),
+    song(10, { bpm: 110 }),
+    song(11, { bpm: 114 }),
+    song(12, { bpm: 107 }),
+  ];
+  assert.deepEqual(pick(missingBpm, { ...options, queue: [1, 2, 3], count: 1 }), [10]);
+});
+
+test("tempo reference folds older BPMs into the octave closest to the newest song before averaging", () => {
+  // Oldest 290 -> 145 (w=0.2), middle 75 -> 150 (w=0.3), newest 140 (w=0.5) => 0.5*140 + 0.3*150 + 0.2*145 = 144.
+  const lib = [
+    song(1, { bpm: 290 }),
+    song(2, { bpm: 75 }),
+    song(3, { bpm: 140 }),
+    song(10, { bpm: 144 }),
+    song(11, { bpm: 151 }), // close to naive un-folded avg (150.5)
+    song(12, { bpm: 140 }), // newest only
+  ];
+  assert.deepEqual(pickWithReasons(lib, { ...options, queue: [1, 2, 3], count: 1 }), [{ id: 10, why: "same tempo · same genre" }]);
+
+  // Confirm reference is 144 via BPM diff reason (+4 BPM for 148).
+  const checkDelta = [
+    song(1, { bpm: 290, genre: "Jazz" }),
+    song(2, { bpm: 75, genre: "Jazz" }),
+    song(3, { bpm: 140, genre: "Jazz" }),
+    song(10, { bpm: 148, genre: "Metal" }),
+  ];
+  assert.deepEqual(pickWithReasons(checkDelta, { ...options, queue: [1, 2, 3], count: 1 }), [{ id: 10, why: "+4 BPM" }]);
+
+  // Newest lacks BPM: middle (72) becomes anchor, oldest (140) halves to 70 -> avg 71.2.
+  const newestNoBpm = [
+    song(1, { bpm: 140 }),
+    song(2, { bpm: 72 }),
+    song(3, { bpm: null }),
+    song(10, { bpm: 71 }),
+    song(11, { bpm: 106 }),
+  ];
+  assert.deepEqual(pick(newestNoBpm, { ...options, queue: [1, 2, 3], count: 1 }), [10]);
+});
+
+test("direction change (> 0.35 weighted sound distance) switches the reference to only the newest song", () => {
+  // Big jump (dist = 0.70 > 0.35): both sound and tempo follow only newest song (85, 130 BPM).
+  const jumped = [
+    song(1, { grit: 15, punch: 15, density: 15, bpm: 80 }),
+    song(2, { grit: 15, punch: 15, density: 15, bpm: 80 }),
+    song(3, { grit: 85, punch: 85, density: 85, bpm: 130 }),
+    song(10, { grit: 85, punch: 85, density: 85, bpm: 130 }),
+    song(11, { grit: 50, punch: 50, density: 50, bpm: 145 }), // blended sound & octave-blended tempo
+  ];
+  assert.deepEqual(pickWithReasons(jumped, { ...options, queue: [1, 2, 3], count: 1 }), [{ id: 10, why: "similar sound · same tempo" }]);
+
+  // Tempo alone also drops the older songs after a direction change.
+  const tempoOnly = [
+    song(1, { grit: 15, punch: 15, density: 15, bpm: 80 }),
+    song(2, { grit: 15, punch: 15, density: 15, bpm: 80 }),
+    song(3, { grit: 85, punch: 85, density: 85, bpm: 130 }),
+    song(10, { bpm: 130 }),
+    song(11, { bpm: 145 }),
+  ];
+  assert.deepEqual(pickWithReasons(tempoOnly, { ...options, queue: [1, 2, 3], count: 1 }), [{ id: 10, why: "same tempo · same genre" }]);
+
+  // Threshold boundary: dist = 0.35 still blends (0.5*55 + 0.5*20 = 37.5); dist = 0.36 uses newest (56).
+  const atBoundary = [
+    song(1, { grit: 20, punch: 20, density: 20 }),
+    song(2, { grit: 20, punch: 20, density: 20 }),
+    song(3, { grit: 55, punch: 55, density: 55 }),
+    song(10, { grit: 38, punch: 38, density: 38 }),
+    song(11, { grit: 55, punch: 55, density: 55 }),
+  ];
+  assert.deepEqual(pick(atBoundary, { ...options, queue: [1, 2, 3], count: 1 }), [10]);
+
+  const overBoundary = [
+    song(1, { grit: 20, punch: 20, density: 20 }),
+    song(2, { grit: 20, punch: 20, density: 20 }),
+    song(3, { grit: 56, punch: 56, density: 56 }),
+    song(10, { grit: 38, punch: 38, density: 38 }),
+    song(11, { grit: 56, punch: 56, density: 56 }),
+  ];
+  assert.deepEqual(pick(overBoundary, { ...options, queue: [1, 2, 3], count: 1 }), [11]);
+
+  // Respects the active axis weights: 50-point grit shift is > 0.35 under guitars (0.387), <= 0.35 under drums (0.194).
+  const weighted = [
+    song(1, { grit: 80, punch: 50, density: 50 }),
+    song(2, { grit: 80, punch: 50, density: 50 }),
+    song(3, { grit: 30, punch: 50, density: 50 }),
+    song(10, { grit: 30, punch: 50, density: 50 }),
+    song(11, { grit: 55, punch: 50, density: 50 }),
+  ];
+  assert.deepEqual(pick(weighted, { ...options, queue: [1, 2, 3], count: 1, weights: PRESETS.guitars }), [10]);
+  assert.deepEqual(pick(weighted, { ...options, queue: [1, 2, 3], count: 1, weights: PRESETS.drums }), [11]);
+});
+
+test("explicit seed ('More like this') uses only that song, not earlier songs in the queue", () => {
+  // Queue songs are within 0.20 of seed 3 (so 3-song blending would average to 40 and 106 BPM if used).
+  const lib = [
+    song(1, { grit: 30, punch: 30, density: 30, bpm: 100 }),
+    song(2, { grit: 30, punch: 30, density: 30, bpm: 100 }),
+    song(3, { grit: 50, punch: 50, density: 50, bpm: 112 }),
+    song(10, { grit: 50, punch: 50, density: 50, bpm: 112 }), // matches explicit seed 3
+    song(11, { grit: 40, punch: 40, density: 40, bpm: 106 }), // would match 3-song blend
+  ];
+  assert.deepEqual(pickWithReasons(lib, { ...options, queue: [1, 2], seedId: 3, moreLikeThis: true, count: 1 }), [
+    { id: 10, why: "similar sound · same tempo" },
+  ]);
+  assert.deepEqual(pickWithReasons(lib, { ...options, queue: [1, 2], seedId: 3, count: 1 }), [
+    { id: 10, why: "similar sound · same tempo" },
+  ]);
+});
+
+test("pickWithReasons produces each reason kind, respects preference order, and falls back to 'from your library'", () => {
+  const only = (seedProps, candProps, extraOpts = {}, extraTracks = []) =>
+    pickWithReasons([song(1, { genre: "Jazz", ...seedProps }), song(2, { genre: "Metal", ...candProps }), ...extraTracks], {
+      ...options,
+      count: 1,
+      ...extraOpts,
+    })[0].why;
+
+  // 1. Forgotten album bonus
+  const likedAlbumMate = song(3, { album: "Fav", artist: "Band", genre: "Rock", loved: true, playCount: 5, lastPlayed: 1e9 });
+  assert.equal(only({}, { album: "Fav", artist: "Band", playCount: 0 }, { forgottenAlbums: true }, [likedAlbumMate]), "from an album you like");
+
+  // 2. Sound: target hardness / nudge, similar sound, similar grit/punch/density
+  assert.equal(only({}, { grit: 88, punch: 88, density: 88 }, { hardnessMode: "target", hardnessTarget: 80 }), "as hard as you asked");
+  assert.equal(only({}, { grit: 60, punch: 60, density: 60 }, { nudgeHardness: 20, nudgeBaseHardness: 50 }), "as hard as you asked");
+  assert.equal(only({ grit: 50, punch: 50, density: 50 }, { grit: 62, punch: 38, density: 55 }), "similar sound");
+  assert.equal(only({ grit: 50, punch: 50, density: 50 }, { grit: 54, punch: 75, density: 85 }), "similar grit");
+  assert.equal(only({ grit: 50, punch: 50, density: 50 }, { grit: 80, punch: 45, density: 58 }), "similar punch");
+  assert.equal(only({ grit: 50, punch: 50, density: 50 }, { grit: 90, punch: 90, density: 60 }), "similar density");
+
+  // 3. Tempo: same tempo, +N BPM, −N BPM (real minus sign), rounded delta, matching tempo (half/double within 4%)
+  assert.equal(only({ bpm: 120 }, { bpm: 122 }), "same tempo");
+  assert.equal(only({ bpm: 120 }, { bpm: 124 }), "+4 BPM");
+  assert.equal(only({ bpm: 120 }, { bpm: 114 }), "−6 BPM");
+  assert.equal(only({ bpm: 140 }, { bpm: 70 }), "matching tempo");
+  assert.equal(only({ bpm: 140 }, { bpm: 72 }), "matching tempo");
+  assert.equal(only({ bpm: 70 }, { bpm: 144 }), "matching tempo");
+  assert.equal(only({ bpm: 140 }, { bpm: 280 }), "matching tempo");
+
+  // Rounded BPM delta against a fractional weighted reference: 0.5*120 + 0.3*121 + 0.2*112 = 118.7.
+  const fracRef = [
+    song(1, { bpm: 112, genre: "Jazz" }),
+    song(2, { bpm: 121, genre: "Jazz" }),
+    song(3, { bpm: 120, genre: "Jazz" }),
+    song(4, { bpm: 123, genre: "Metal" }),
+  ];
+  assert.equal(pickWithReasons(fracRef, { ...options, queue: [1, 2, 3], count: 1 })[0].why, "+4 BPM");
+  const fracRefNeg = [...fracRef.slice(0, 3), song(4, { bpm: 113, genre: "Metal" })];
+  assert.equal(pickWithReasons(fracRefNeg, { ...options, queue: [1, 2, 3], count: 1 })[0].why, "−6 BPM");
+
+  // 4. Same genre
+  assert.equal(only({ genre: "Metal; Doom" }, { genre: "Doom" }), "same genre");
+
+  // 5. One of your hearts
+  assert.equal(only({}, { loved: true }), "one of your hearts");
+
+  // Fallback: nothing holds
+  assert.equal(only({ grit: 10, punch: 10, density: 10, bpm: 80 }, { grit: 80, punch: 80, density: 80, bpm: 130 }), "from your library");
+  assert.equal(only({}, {}), "from your library");
+
+  // Preference order and at most two parts joined by " · "
+  assert.equal(
+    only(
+      { genre: "Metal", grit: 50, punch: 50, density: 50, bpm: 120 },
+      { genre: "Metal", album: "Fav", artist: "Band", playCount: 0, grit: 50, punch: 50, density: 50, bpm: 120, loved: true },
+      { forgottenAlbums: true },
+      [likedAlbumMate],
+    ),
+    "from an album you like · similar sound",
+  );
+  assert.equal(
+    only(
+      { genre: "Metal", bpm: 120 },
+      { genre: "Metal", album: "Fav", artist: "Band", playCount: 0, bpm: 120, loved: true },
+      { forgottenAlbums: true },
+      [likedAlbumMate],
+    ),
+    "from an album you like · same tempo",
+  );
+  assert.equal(
+    only(
+      { genre: "Metal", grit: 50, punch: 50, density: 50, bpm: 120 },
+      { genre: "Metal", grit: 52, punch: 48, density: 50, bpm: 124, loved: true },
+    ),
+    "similar sound · +4 BPM",
+  );
+  assert.equal(
+    only(
+      { genre: "Metal", grit: 50, punch: 50, density: 50, bpm: 120 },
+      { genre: "Metal", grit: 54, punch: 80, density: 80, bpm: 160, loved: true },
+    ),
+    "similar grit · same genre",
+  );
+  assert.equal(
+    only({ genre: "Metal", bpm: 120 }, { genre: "Metal", bpm: 114, loved: true }),
+    "−6 BPM · same genre",
+  );
+  assert.equal(only({ genre: "Metal" }, { genre: "Metal", loved: true }), "same genre · one of your hearts");
+});
+
+test("reasons never claim something untrue against the reference or target used to score", () => {
+  const only = (seedProps, candProps, extraOpts = {}, extraTracks = []) =>
+    pickWithReasons([song(1, { genre: "Jazz", ...seedProps }), song(2, { genre: "Metal", ...candProps }), ...extraTracks], {
+      ...options,
+      count: 1,
+      ...extraOpts,
+    })[0].why;
+
+  const likedAlbumMate = song(3, { album: "Fav", artist: "Band", genre: "Rock", loved: true, playCount: 5, lastPlayed: 1e9 });
+
+  // Forgotten albums off or already played -> never "from an album you like"
+  assert.equal(only({}, { album: "Fav", artist: "Band", playCount: 0 }, { forgottenAlbums: false }, [likedAlbumMate]), "from your library");
+  assert.equal(only({}, { album: "Fav", artist: "Band", playCount: 1 }, { forgottenAlbums: true }, [likedAlbumMate]), "from your library");
+
+  // Target hardness active: matching the seed's sound (20) does not match target 90
+  assert.equal(
+    only({ grit: 20, punch: 20, density: 20 }, { grit: 20, punch: 20, density: 20 }, { hardnessMode: "target", hardnessTarget: 90 }),
+    "from your library",
+  );
+
+  // Tempo nudge active (target = 125): matching the un-nudged seed BPM (100) is 25 away from target
+  assert.equal(only({ bpm: 100 }, { bpm: 100 }, { nudgeTempo: 1.25, nudgeBaseBpm: 100 }), "from your library");
+
+  // Sound diffs (11, 11, 13): not all <= 12 and closest (11) > 10
+  assert.equal(only({ grit: 50, punch: 50, density: 50 }, { grit: 61, punch: 61, density: 63 }), "from your library");
+
+  // Tempo outside 15 BPM and outside 4% half/double (or quarter speed)
+  assert.equal(only({ bpm: 120 }, { bpm: 136 }), "from your library");
+  assert.equal(only({ bpm: 140 }, { bpm: 73 }), "from your library");
+  assert.equal(only({ bpm: 140 }, { bpm: 35 }), "from your library");
+
+  // High rating without heart is not "one of your hearts"
+  assert.equal(only({}, { rating: 10, loved: false }), "from your library");
+
+  // Explicit genre filter different from seed's genre does not count as "same genre"
+  assert.equal(only({ genre: "Jazz" }, { genre: "Metal" }, { genre: "metal" }), "from your library");
+
+  // Against 3-song reference (30, 30, 30), candidate at (43, 43, 43) is 13 away even though within 3 of newest song (40)
+  const threeRef = [
+    song(1, { genre: "Jazz", grit: 20, punch: 20, density: 20 }),
+    song(2, { genre: "Jazz", grit: 20, punch: 20, density: 20 }),
+    song(3, { genre: "Jazz", grit: 40, punch: 40, density: 40 }),
+    song(4, { genre: "Metal", grit: 43, punch: 43, density: 43 }),
+  ];
+  assert.equal(pickWithReasons(threeRef, { ...options, queue: [1, 2, 3], count: 1 })[0].why, "from your library");
+});
+
+test("pick and pickWithReasons return the exact same ids for the same random numbers", () => {
+  const lib = songs(60, (id) => ({
+    artist: `Artist ${id % 15}`,
+    album: `Album ${id % 12}`,
+    genre: id % 3 === 0 ? "Metal; Doom" : id % 3 === 1 ? "Jazz" : "Electronic",
+    year: 1985 + (id % 35),
+    rating: id % 11,
+    playCount: id % 5 === 0 ? 0 : id % 20,
+    loved: id % 6 === 0,
+    bpm: id % 9 === 0 ? null : 75 + (id % 95),
+    grit: id % 8 === 0 ? null : (id * 17) % 101,
+    punch: id % 8 === 0 ? null : (id * 29) % 101,
+    density: id % 8 === 0 ? null : (id * 41) % 101,
+  }));
+  const makeRng = () => {
+    let s = 424242;
+    return () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x80000000);
+  };
+  const cases = [
+    { queue: [1, 2, 3], count: 10 },
+    { queue: [1, 2, 3], count: 10, forgottenAlbums: true },
+    { queue: [1, 2, 3], count: 10, hardnessMode: "target", hardnessTarget: 75, weights: PRESETS.guitars },
+    { queue: [1, 2, 3], count: 10, nudgeHardness: -15, nudgeBaseHardness: 60, nudgeTempo: 1.15, nudgeBaseBpm: 120 },
+    { queue: [1, 2, 3], count: 10, seedId: 15, moreLikeThis: true },
+  ];
+  for (const extra of cases) {
+    const ids = pick(lib, { ...options, ...extra, random: makeRng() });
+    const withReasons = pickWithReasons(lib, { ...options, ...extra, random: makeRng() });
+    assert.deepEqual(
+      withReasons.map((r) => r.id),
+      ids,
+    );
+    assert.ok(withReasons.every((r) => typeof r.why === "string" && r.why.length > 0));
+  }
+});
+
+test("main.js passes notes for both topUp and More like this", async (t) => {
+  const lib = songs(40, (id) => ({
+    genre: id % 2 ? "Metal" : "Jazz",
+    bpm: 120 + (id % 5),
+    grit: 60 + (id % 8),
+    punch: 60 + (id % 8),
+    density: 60 + (id % 8),
+  }));
+  const q = { trackIds: [1], current: 0, shuffle: false, repeat: "off" };
+  const enqueued = [];
+  const played = [];
+  let trackMenuCb;
+  let onQueueCb;
+  const values = { on: "1" };
+  const ctx = {
+    settings: { get: (k) => values[k], set: async (k, v) => void (values[k] = v) },
+    library: { tracks: async () => lib, onChange() {} },
+    player: {
+      queue: async () => ({ ...q, trackIds: [...q.trackIds] }),
+      enqueue: async (ids, next, notes) => {
+        enqueued.push({ ids, next, notes });
+        if (next && q.current !== null) q.trackIds.splice(q.current + 1, 0, ...ids);
+        else q.trackIds.push(...ids);
+      },
+      remove: async (indices) => {
+        for (const i of [...indices].sort((a, b) => b - a)) {
+          if (q.current !== null && i > q.current) q.trackIds.splice(i, 1);
+        }
+      },
+      play: async (ids, index, notes) => {
+        played.push({ ids, index, notes });
+        q.trackIds = [...ids];
+        q.current = index;
+      },
+      onQueue: (fn) => (onQueueCb = fn),
+      onNowPlaying() {},
+      onListened() {},
+    },
+    ui: {
+      addSidebarItem: () => ({ setBadge() {}, remove() {} }),
+      addTrackMenuItem: ({ onClick }) => ((trackMenuCb = onClick), { remove() {} }),
+      addSettingsSection() {},
+      toast() {},
+    },
+  };
+  t.after(deactivate);
+  const tick = () => new Promise((r) => setTimeout(r, 20));
+
+  // 1. Initial topUp passes notes for every enqueued id.
+  activate(ctx);
+  await tick();
+  assert.equal(enqueued.length, 1);
+  assert.equal(enqueued[0].next, false);
+  assert.ok(enqueued[0].notes && typeof enqueued[0].notes === "object");
+  for (const id of enqueued[0].ids) {
+    assert.equal(typeof enqueued[0].notes[id], "string");
+    assert.ok(enqueued[0].notes[id].length > 0);
+  }
+  onQueueCb();
+  await tick();
+
+  // 2. More like this on currently playing track calls enqueue(..., true, notes).
+  trackMenuCb([1]);
+  await tick();
+  assert.equal(enqueued.length, 2);
+  assert.equal(enqueued[1].next, true);
+  assert.ok(enqueued[1].notes && typeof enqueued[1].notes === "object");
+  for (const id of enqueued[1].ids) {
+    assert.equal(typeof enqueued[1].notes[id], "string");
+    assert.ok(enqueued[1].notes[id].length > 0);
+  }
+  onQueueCb();
+  await tick();
+
+  // 3. More like this on another track calls play([seed, ...picked], 0, notes) with notes only for picked tracks.
+  trackMenuCb([20]);
+  await tick();
+  assert.equal(played.length, 1);
+  assert.equal(played[0].ids[0], 20);
+  assert.equal(played[0].index, 0);
+  assert.equal(played[0].notes[20], undefined);
+  for (const id of played[0].ids.slice(1)) {
+    assert.equal(typeof played[0].notes[id], "string");
+    assert.ok(played[0].notes[id].length > 0);
+  }
 });

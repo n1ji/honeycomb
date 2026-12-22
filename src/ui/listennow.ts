@@ -1,5 +1,6 @@
 import { api, artUrl, Track } from "../api";
 import { pluginTrackMenuItems } from "../plugins";
+import { queueNoteTooltip } from "../queuenotes";
 import { store } from "../store";
 import { fmtTime, h, heart, stars } from "../util";
 import { run, setLoved, setRating } from "./actions";
@@ -106,11 +107,18 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
     const rows = q.trackIds.slice(start, start + NEXT_SHOWN).map((id, i) => {
       const nt = store.tracks.get(id);
       const thumb = nt ? go.thumb(nt) : null;
+      const note = store.queueNote(id);
       const row = h(
         "div",
         { class: "ln-row", title: "Play", onclick: () => run(() => api.cmd("jump", start + i)) },
         thumb !== null ? h("img", { class: "ln-row-art", alt: "", loading: "lazy", src: artUrl(thumb) }) : h("span", { class: "ln-row-art" }),
-        h("div", { class: "ln-row-main" }, h("div", { class: "ln-row-title" }, nt?.title ?? "?"), h("div", { class: "ln-row-sub" }, nt?.artist ?? "")),
+        h(
+          "div",
+          { class: "ln-row-main" },
+          h("div", { class: "ln-row-title" }, nt?.title ?? "?"),
+          h("div", { class: "ln-row-sub" }, nt?.artist ?? ""),
+          note ? h("div", { class: "ln-row-note", title: queueNoteTooltip(note) }, note.text) : null,
+        ),
         h("span", { class: "ln-row-time" }, nt ? fmtTime(nt.duration) : ""),
       );
       row.addEventListener("contextmenu", (e) => {

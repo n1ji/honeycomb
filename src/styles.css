@@ -1239,7 +1239,9 @@ body.resizing {
 }
 
 .np-next-title,
-.np-next-artist {
+.np-next-artist,
+.np-next-note {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1247,6 +1249,11 @@ body.resizing {
 
 .np-next-artist {
   font-size: 11px;
+}
+
+.np-next-note {
+  font-size: 11px;
+  margin-top: 1px;
 }
 
 /* ---------- player bar ---------- */
@@ -3132,8 +3139,19 @@ input[type="color"]::-webkit-color-swatch {
 }
 
 .ln-queue .ln-row {
-  height: 48px;
+  min-height: 48px;
+  padding-top: 6px;
+  padding-bottom: 6px;
   cursor: pointer;
+}
+
+.ln-row-note {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ln-queue-more {

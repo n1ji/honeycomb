@@ -77,6 +77,23 @@ test("a plugin hears that the queue changed and can read it", async (t) => {
   assert.deepEqual(heard, queue);
 });
 
+test("player.play and player.enqueue forward optional notes without changing calls that omit them", async (t) => {
+  const { ctx, seen } = setup(t, {}, { answers: { "player.play": () => {}, "player.enqueue": () => {} } });
+  await ctx.player.enqueue([1, 2]);
+  await ctx.player.enqueue([3, 4], true, { 3: "similar sound" });
+  await ctx.player.play([5, 6], 0);
+  await ctx.player.play([7, 8], 1, { 8: "+4 BPM" });
+  assert.deepEqual(
+    seen.calls.map((c) => [c.call, c.args]),
+    [
+      ["player.enqueue", [[1, 2], false]],
+      ["player.enqueue", [[3, 4], true, { 3: "similar sound" }]],
+      ["player.play", [[5, 6], 0]],
+      ["player.play", [[7, 8], 1, { 8: "+4 BPM" }]],
+    ],
+  );
+});
+
 test("a plugin hears device plays read back during a sync", async (t) => {
   const { ctx, host } = setup(t, {});
   const plays = [

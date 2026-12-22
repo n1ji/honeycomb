@@ -1,6 +1,6 @@
 // Endless queue plugin: watches the queue and tops it up before it runs out.
 
-import { genresOf, hardnessOf, pick, PRESETS } from "./picker.js";
+import { genresOf, hardnessOf, pickWithReasons, PRESETS } from "./picker.js";
 
 /** @typedef {import("../../src/plugin-api").PluginContext} PluginContext */
 
@@ -152,13 +152,15 @@ export function activate(ctx) {
     reconcileAutoCounts(q);
     if (!isOn() || stopped || q.current === null || q.repeat !== "off") return;
     if (q.trackIds.length - 1 - q.current >= AHEAD) return;
-    const ids = pick(await getTracks(), pickOpts(q));
-    if (!ids.length || !isOn() || stopped) return;
+    const picked = pickWithReasons(await getTracks(), pickOpts(q));
+    if (!picked.length || !isOn() || stopped) return;
+    const ids = picked.map((p) => p.id);
+    const notes = Object.fromEntries(picked.map((p) => [p.id, p.why]));
     recordAutoAdded(ids);
     // The player adds them a moment after enqueue() returns.
     const prevLen = q.trackIds.length;
     armAwaiting((nextQ) => nextQ.trackIds.length !== prevLen);
-    await ctx.player.enqueue(ids);
+    await ctx.player.enqueue(ids, false, notes);
   };
 
   const check = async () => {
@@ -258,11 +260,13 @@ export function activate(ctx) {
     const q = await ctx.player.queue();
     reconcileAutoCounts(q);
     const tracks = await getTracks();
-    const picked = pick(tracks, pickOpts(q, { seedId: trackId, moreLikeThis: true }));
-    if (!picked.length) {
+    const picks = pickWithReasons(tracks, pickOpts(q, { seedId: trackId, moreLikeThis: true }));
+    if (!picks.length) {
       ui.toast("No similar songs found in your library.");
       return;
     }
+    const picked = picks.map((p) => p.id);
+    const notes = Object.fromEntries(picks.map((p) => [p.id, p.why]));
     const isCurrent = q.current !== null && q.trackIds[q.current] === trackId;
     if (isCurrent) {
       const indices = upcomingAutoIndices(q);
@@ -272,13 +276,13 @@ export function activate(ctx) {
       if (indices.length && ctx.player.remove) {
         await ctx.player.remove(indices);
       }
-      await ctx.player.enqueue(picked, true);
+      await ctx.player.enqueue(picked, true, notes);
       ui.toast("Queued similar songs next.");
     } else {
       autoCounts.clear();
       recordAutoAdded(picked);
       armAwaiting((nextQ) => nextQ.current === 0 && nextQ.trackIds[0] === trackId && nextQ.trackIds[1] === picked[0]);
-      await ctx.player.play([trackId, ...picked], 0);
+      await ctx.player.play([trackId, ...picked], 0, notes);
       ui.toast("Playing more like this.");
     }
   };

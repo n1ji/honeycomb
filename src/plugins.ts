@@ -6,6 +6,7 @@ import type { AnalysisProgress, PluginManifest } from "./plugin-api";
 import { BOOT, bootHash } from "./plugin-boot.js";
 import { PluginDom, SidebarEntry, TrackMenuEntry } from "./plugin-dom";
 import RUNTIME from "./plugin-runtime.js?raw";
+import { cleanQueueNotes } from "./queuenotes";
 import { store } from "./store";
 import { toast } from "./util";
 import { promptText } from "./ui/dialogs";
@@ -120,8 +121,30 @@ const handlers: Record<string, (p: Running, ...args: any[]) => unknown> = {
   },
   "playlists.trackIds": (_p, id) => api.playlistTrackIds(Number(id)),
   "playlists.show": (_p, id) => store.setView({ kind: "playlist", id: Number(id) }),
-  "player.play": (_p, trackIds, index) => api.load(ids(trackIds), Number(index) || 0),
-  "player.enqueue": (_p, trackIds, next) => api.enqueue(ids(trackIds), !!next),
+  "player.play": async (p, trackIds, index, notes) => {
+    const list = ids(trackIds);
+    const cleaned = cleanQueueNotes(notes, list);
+    const done = api.load(list, Number(index) || 0);
+    store.setQueueNotes(cleaned, p.manifest.name);
+    try {
+      await done;
+    } catch (e) {
+      store.clearQueueNotes();
+      throw e;
+    }
+  },
+  "player.enqueue": async (p, trackIds, next, notes) => {
+    const list = ids(trackIds);
+    const cleaned = cleanQueueNotes(notes, list);
+    const done = api.enqueue(list, !!next);
+    store.setQueueNotes(cleaned, p.manifest.name);
+    try {
+      await done;
+    } catch (e) {
+      store.clearQueueNotes([...cleaned.keys()]);
+      throw e;
+    }
+  },
   "player.remove": async (_p, indices) => {
     const q = store.queue;
     if (!Array.isArray(indices) || q.current === null) return;

@@ -4,6 +4,9 @@
 
 const HALF_DAY = 12 * 3600;
 const ARTIST_GAP = 4;
+const REF_WEIGHTS = [0.5, 0.3, 0.2];
+const DIRECTION_CHANGE = 0.35;
+const EPS = 1e-9;
 
 export const FORGOTTEN_ALBUM_BONUS = 1;
 
@@ -36,6 +39,8 @@ export const normalizeWeights = (weights) => {
 export const hasSound = (t) =>
   !!t && Number.isFinite(t.grit) && Number.isFinite(t.punch) && Number.isFinite(t.density);
 
+const hasBpm = (t) => !!t && Number.isFinite(t.bpm) && t.bpm > 0;
+
 /** @param {Track | null | undefined} t */
 export const hardnessOf = (t, weights = PRESETS.balanced) => {
   if (!hasSound(t)) return null;
@@ -47,6 +52,42 @@ export const hardnessOf = (t, weights = PRESETS.balanced) => {
 const tempoGap = (a, b) => {
   const octaves = Math.log2(a / b);
   return Math.abs(octaves - Math.round(octaves));
+};
+
+const soundDist = (a, b, wg, wp, wd) => {
+  const dg = a.grit - b.grit;
+  const dp = a.punch - b.punch;
+  const dd = a.density - b.density;
+  return Math.sqrt(Math.max(0, wg * dg * dg + wp * dp * dp + wd * dd * dd)) / 100;
+};
+
+const averageSound = (entries) => {
+  let g = 0;
+  let p = 0;
+  let d = 0;
+  let wSum = 0;
+  for (const { t, w } of entries) {
+    if (!hasSound(t)) continue;
+    g += t.grit * w;
+    p += t.punch * w;
+    d += t.density * w;
+    wSum += w;
+  }
+  return wSum > 0 ? { grit: g / wSum, punch: p / wSum, density: d / wSum } : null;
+};
+
+const averageBpm = (entries) => {
+  let anchor = 0;
+  let sum = 0;
+  let wSum = 0;
+  for (const { t, w } of entries) {
+    if (!hasBpm(t)) continue;
+    if (!anchor) anchor = t.bpm;
+    const adjusted = t.bpm * 2 ** Math.round(Math.log2(anchor / t.bpm));
+    sum += adjusted * w;
+    wSum += w;
+  }
+  return wSum > 0 ? sum / wSum : null;
 };
 
 const artistOf = (t) => (t.albumArtist || t.artist || "").toLowerCase();
@@ -119,9 +160,9 @@ function topK(items, k) {
  * @param {number | null} [o.nudgeBaseHardness] anchored base hardness (0..100)
  * @param {number | null} [o.nudgeBaseBpm] anchored base BPM
  * @param {boolean} [o.moreLikeThis] tighter sound/tempo matching around seed
- * @returns {number[]}
+ * @returns {{ id: number, why: string }[]}
  */
-export function pick(
+export function pickWithReasons(
   tracks,
   {
     queue,
@@ -222,7 +263,25 @@ export function pick(
   const lean = (familiar - 50) / 50;
 
   const [wg, wp, wd] = normalizeWeights(weights);
-  const seedHasSound = hasSound(seed);
+
+  /** @type {{ t: Track | undefined, w: number }[]} */
+  let refEntries = [];
+  if (seedId !== undefined) {
+    if (seed) refEntries = [{ t: seed, w: 1 }];
+  } else {
+    for (let i = 0; i < REF_WEIGHTS.length && i < queue.length; i++) {
+      refEntries.push({ t: looked.get(queue[queue.length - 1 - i]), w: REF_WEIGHTS[i] });
+    }
+    if (refEntries.length > 1 && hasSound(refEntries[0].t)) {
+      const olderSound = averageSound(refEntries.slice(1));
+      if (olderSound && soundDist(refEntries[0].t, olderSound, wg, wp, wd) > DIRECTION_CHANGE + EPS) {
+        refEntries = [refEntries[0]];
+      }
+    }
+  }
+  const refSound = averageSound(refEntries);
+  const refBpm = averageBpm(refEntries);
+
   const seedArtist = seed ? artistOf(seed) : "";
   const hasHardnessNudge = Number.isFinite(nudgeHardness) && nudgeHardness !== 0;
   const useTargetHardness = !moreLikeThis && (hardnessMode === "target" || hasHardnessNudge);
@@ -244,41 +303,88 @@ export function pick(
   const targetBpm =
     !moreLikeThis && tempoMult !== 1 && Number.isFinite(nudgeBaseBpm) && nudgeBaseBpm > 0
       ? clamp(nudgeBaseBpm * tempoMult, 60, 200)
-      : seed?.bpm && seed.bpm > 0
-        ? seed.bpm
-        : null;
+      : refBpm;
 
   const jitter = moreLikeThis ? 0.5 : 1.5;
   const tempoWeight = moreLikeThis ? 2.0 : 1.5;
   const soundWeight = moreLikeThis ? 4.0 : 2.5;
+
+  const gotForgottenBonus = (t) =>
+    Boolean(
+      likedAlbums &&
+        !t.playCount &&
+        !(t.rating >= 1 && t.rating <= 5) &&
+        t.album &&
+        (isLiked(t) ? multiLikedAlbums : likedAlbums).has(albumKey(t)),
+    );
 
   const score = (t) => {
     let s = random() * jitter;
     if (seedGenreMatches.has(t.id)) s += 2;
     if (seed && artistOf(t) === seedArtist) s += 0.5;
     if (seed?.year && t.year) s += Math.max(0, 1 - Math.abs(t.year - seed.year) / 15);
-    if (targetBpm && t.bpm > 0) s += tempoWeight * Math.max(0, 1 - tempoGap(targetBpm, t.bpm) / 0.15);
+    if (targetBpm && hasBpm(t)) s += tempoWeight * Math.max(0, 1 - tempoGap(targetBpm, t.bpm) / 0.15);
 
     if (hasSound(t)) {
       if (useTargetHardness) {
         const h = wg * t.grit + wp * t.punch + wd * t.density;
         s += 3.0 * Math.max(0, 1 - Math.abs(h - effTargetHardness) / 35);
-      } else if (seedHasSound) {
-        const dg = t.grit - seed.grit;
-        const dp = t.punch - seed.punch;
-        const dd = t.density - seed.density;
-        const dist = Math.sqrt(Math.max(0, wg * dg * dg + wp * dp * dp + wd * dd * dd)) / 100;
+      } else if (refSound) {
+        const dist = soundDist(t, refSound, wg, wp, wd);
         s += soundWeight * Math.max(0, 1 - dist / 0.45);
       }
     }
 
     if (t.loved) s += 0.375;
     if (t.rating) s += (t.rating - 5) / (t.rating > 5 ? 10 : 5);
-    if (likedAlbums && !t.playCount && !(t.rating >= 1 && t.rating <= 5) && t.album) {
-      if ((isLiked(t) ? multiLikedAlbums : likedAlbums).has(albumKey(t))) s += FORGOTTEN_ALBUM_BONUS;
-    }
+    if (gotForgottenBonus(t)) s += FORGOTTEN_ALBUM_BONUS;
     if (skipped.has(t.id)) s -= 3;
     return s + lean * 2 * ((2 * Math.log1p(t.playCount || 0)) / most - 1);
+  };
+
+  const reasonFor = (t) => {
+    const parts = [];
+    if (gotForgottenBonus(t)) parts.push("from an album you like");
+
+    if (parts.length < 2 && hasSound(t)) {
+      if (useTargetHardness) {
+        const h = wg * t.grit + wp * t.punch + wd * t.density;
+        if (Math.abs(h - effTargetHardness) <= 10 + EPS) parts.push("as hard as you asked");
+      } else if (refSound) {
+        const dg = Math.abs(t.grit - refSound.grit);
+        const dp = Math.abs(t.punch - refSound.punch);
+        const dd = Math.abs(t.density - refSound.density);
+        if (dg <= 12 + EPS && dp <= 12 + EPS && dd <= 12 + EPS) {
+          parts.push("similar sound");
+        } else {
+          const best = Math.min(dg, dp, dd);
+          if (best <= 10 + EPS) {
+            parts.push(best === dg ? "similar grit" : best === dp ? "similar punch" : "similar density");
+          }
+        }
+      }
+    }
+
+    if (parts.length < 2 && targetBpm && hasBpm(t)) {
+      const diff = t.bpm - targetBpm;
+      const abs = Math.abs(diff);
+      if (abs <= 2 + EPS) {
+        parts.push("same tempo");
+      } else if (abs <= 15 + EPS) {
+        const d = Math.round(diff);
+        parts.push(d > 0 ? `+${d} BPM` : `−${Math.abs(d)} BPM`);
+      } else if (
+        Math.abs(t.bpm * 2 - targetBpm) / targetBpm <= 0.04 + EPS ||
+        Math.abs(t.bpm / 2 - targetBpm) / targetBpm <= 0.04 + EPS
+      ) {
+        parts.push("matching tempo");
+      }
+    }
+
+    if (parts.length < 2 && seedGenreMatches.has(t.id)) parts.push("same genre");
+    if (parts.length < 2 && t.loved) parts.push("one of your hearts");
+
+    return parts.length ? parts.join(" · ") : "from your library";
   };
 
   const k = Math.max(count * 20, 200);
@@ -289,7 +395,7 @@ export function pick(
       const near = artists.slice(-ARTIST_GAP);
       const at = ranked.findIndex(({ t }) => !artistOf(t) || !near.includes(artistOf(t)));
       const [{ t }] = ranked.splice(Math.max(at, 0), 1);
-      picked.push(t.id);
+      picked.push({ id: t.id, why: reasonFor(t) });
       artists.push(artistOf(t));
     }
     return picked;
@@ -303,4 +409,13 @@ export function pick(
     heap.push(pool[i], score(pool[i]));
   }
   return pickFrom(heap.sorted());
+}
+
+/**
+ * @param {Track[]} tracks
+ * @param {Parameters<typeof pickWithReasons>[1]} options
+ * @returns {number[]}
+ */
+export function pick(tracks, options) {
+  return pickWithReasons(tracks, options).map((r) => r.id);
 }

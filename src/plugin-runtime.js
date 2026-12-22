@@ -273,8 +273,8 @@ export function createRuntime(port, { manifest, settings, main }, load = (url) =
       show: (id) => call("playlists.show", id),
     },
     player: {
-      play: (trackIds, index = 0) => call("player.play", trackIds, index),
-      enqueue: (trackIds, next = false) => call("player.enqueue", trackIds, next),
+      play: (trackIds, index = 0, notes) => (notes === undefined ? call("player.play", trackIds, index) : call("player.play", trackIds, index, notes)),
+      enqueue: (trackIds, next = false, notes) => (notes === undefined ? call("player.enqueue", trackIds, next) : call("player.enqueue", trackIds, next, notes)),
       remove: (indices) => call("player.remove", indices),
       queue: () => call("player.queue"),
       onQueue: (fn) => void subscribers.queue.add(fn),
