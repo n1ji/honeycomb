@@ -1,6 +1,7 @@
-//! Lyrics for the now-playing panel. Sources, in order: lyrics embedded in
+//! Lyrics for the now-playing panel. For local files: lyrics embedded in
 //! the file's tags, a `.lrc` file next to it, then LRCLIB (lrclib.net, a free
-//! and open lyrics database) when online lookup is on. LRCLIB answers are
+//! and open lyrics database) when online lookup is on. For server songs: an
+//! offline copy's tags, the server, then LRCLIB. Only LRCLIB answers are
 //! cached in the library database, including "not found".
 
 use std::path::Path;
@@ -27,7 +28,7 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lyrics {
-    /// "embedded", "file", "lrclib" or "none".
+    /// "embedded", "file", "server", "lrclib" or "none".
     pub source: &'static str,
     pub synced: bool,
     pub instrumental: bool,
@@ -93,9 +94,13 @@ pub fn parse(text: &str) -> Vec<Line> {
             .map(|(t, text)| Line { time: Some((t - offset).max(0.0)), text })
             .collect();
     }
-    // Plain text: trim blank lines at the ends, collapse runs of blanks.
+    plain_lines(plain)
+}
+
+/// Trim blank lines at the ends and collapse runs of blanks into single stanza breaks.
+fn plain_lines(lines: impl IntoIterator<Item = String>) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
-    for l in plain {
+    for l in lines {
         if l.is_empty() && out.last().is_none_or(|p: &Line| p.text.is_empty()) {
             continue;
         }
@@ -221,9 +226,59 @@ fn store(conn: &Connection, track_id: i64, record: Option<&LrclibRecord>) -> Res
     Ok(())
 }
 
+fn from_server(raw: crate::subsonic::SongLyrics) -> Option<Lyrics> {
+    match raw {
+        crate::subsonic::SongLyrics::Text(text) => Lyrics::from_text("server", &text),
+        crate::subsonic::SongLyrics::Structured { synced, offset, mut lines } => {
+            if synced {
+                if lines.iter().all(|l| l.start.is_some()) {
+                    lines.sort_by(|a, b| a.start.unwrap().total_cmp(&b.start.unwrap()));
+                }
+                let lines: Vec<Line> = lines
+                    .into_iter()
+                    .map(|l| Line {
+                        time: l.start.map(|ms| ((ms - offset) / 1000.0).max(0.0)),
+                        text: l.value.trim().to_string(),
+                    })
+                    .collect();
+                if lines.is_empty() {
+                    return None;
+                }
+                let synced = lines.iter().any(|l| l.time.is_some());
+                Some(Lyrics { source: "server", synced, instrumental: false, lines })
+            } else {
+                let lines = plain_lines(lines.into_iter().map(|l| l.value.trim().to_string()));
+                if lines.is_empty() {
+                    return None;
+                }
+                Some(Lyrics { source: "server", synced: false, instrumental: false, lines })
+            }
+        }
+    }
+}
+
+fn fetch_server(conn: &Connection, track: &Track) -> Result<Option<Lyrics>> {
+    let Some((client, rid)) = crate::mirror::track_client(conn, track.id)? else {
+        return Ok(None);
+    };
+    Ok(client.lyrics(&rid, &track.artist, &track.title)?.and_then(from_server))
+}
+
 /// Find lyrics for a track. `online` allows asking LRCLIB.
 pub fn get(conn: &Connection, track: &Track, online: bool) -> Lyrics {
-    if let Some(l) = local(track) {
+    if crate::mirror::is_remote(&track.path) {
+        if let Some(l) = crate::mirror::local_file(conn, track)
+            .and_then(|p| crate::meta::embedded_lyrics(&p))
+            .and_then(|t| Lyrics::from_text("embedded", &t))
+        {
+            return l;
+        }
+        match fetch_server(conn, track) {
+            Ok(Some(l)) => return l,
+            Ok(None) => {}
+            Err(e) => eprintln!("server lyrics lookup failed: {e:#}"),
+        }
+    } else if let Some(l) = local(track) {
         return l;
     }
     if !online {
@@ -301,6 +356,144 @@ mod tests {
         store(&conn, id, Some(&rec)).unwrap();
         let hit = cached(&conn, id).unwrap().unwrap().unwrap();
         assert_eq!((hit.source, hit.synced, hit.lines[0].time), ("lrclib", true, Some(2.0)));
+    }
+
+    fn remote_track(url: &str, extensions: &str) -> (Connection, Track) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        // Avoid source 1, which mirror's tests cache in the process-wide client map.
+        static NEXT_SOURCE: AtomicI64 = AtomicI64::new(10_000);
+        let source = NEXT_SOURCE.fetch_add(1, Ordering::Relaxed);
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        crate::mirror::migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO sources (id, name, url, username, extensions) VALUES (?1, 'Test', ?2, 'u', ?3)",
+            params![source, url, extensions],
+        )
+        .unwrap();
+        crate::secrets::set(&conn, &format!("secret.server.{source}.password"), "pw").unwrap();
+        let t = Track {
+            path: crate::mirror::path_for(source, "s1"),
+            title: "Song".into(),
+            artist: "Ann".into(),
+            duration: 180.0,
+            ..Default::default()
+        };
+        let id = db::upsert_track(&conn, &t).unwrap();
+        conn.execute(
+            "INSERT INTO remote_tracks (track_id, source_id, remote_id) VALUES (?1, ?2, 's1')",
+            params![id, source],
+        )
+        .unwrap();
+        let track = db::track_by_id(&conn, id).unwrap().unwrap();
+        (conn, track)
+    }
+
+    #[test]
+    fn server_synced_lyrics_apply_offset_even_when_online_is_off() {
+        use crate::subsonic::tests::{fake, ok};
+        use std::sync::Arc;
+        let (url, _) = fake(Arc::new(|_, _| {
+            (
+                200,
+                ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":true,"offset":500,"line":[{"start":12500,"value":"First"},{"start":200,"value":"Early"},{"start":5000,"value":" Middle "}]}]}"#),
+            )
+        }));
+        let (conn, track) = remote_track(&url, "songLyrics");
+        let l = get(&conn, &track, false);
+        assert_eq!((l.source, l.synced, l.instrumental), ("server", true, false));
+        let got: Vec<(f64, &str)> = l.lines.iter().map(|x| (x.time.unwrap(), x.text.as_str())).collect();
+        assert_eq!(got, [(0.0, "Early"), (4.5, "Middle"), (12.0, "First")]);
+        assert_eq!(cached(&conn, track.id).unwrap(), None);
+    }
+
+    #[test]
+    fn server_unsynced_lyrics_keep_stanza_breaks() {
+        use crate::subsonic::tests::{fake, ok};
+        use std::sync::Arc;
+        let (url, _) = fake(Arc::new(|_, _| {
+            (
+                200,
+                ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":false,"line":[{"value":""},{"value":"  "},{"value":"Line one"},{"value":"Line two"},{"value":""},{"value":"   "},{"value":"Verse two"},{"value":""}]}]}"#),
+            )
+        }));
+        let (conn, track) = remote_track(&url, "songLyrics");
+        let l = get(&conn, &track, false);
+        assert_eq!((l.source, l.synced), ("server", false));
+        let got: Vec<&str> = l.lines.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(got, ["Line one", "Line two", "", "Verse two"]);
+        assert!(l.lines.iter().all(|x| x.time.is_none()));
+    }
+
+    #[test]
+    fn server_prefers_synced_entry_when_second() {
+        use crate::subsonic::tests::{fake, ok};
+        use std::sync::Arc;
+        let (url, _) = fake(Arc::new(|_, _| {
+            (
+                200,
+                ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":false,"line":[{"value":"Plain"}]},{"lang":"eng","synced":true},{"lang":"eng","synced":true,"offset":-250,"line":[{"start":1000,"value":"Timed"}]}]}"#),
+            )
+        }));
+        let (conn, track) = remote_track(&url, "songLyrics");
+        let l = get(&conn, &track, false);
+        assert_eq!((l.source, l.synced), ("server", true));
+        assert_eq!(l.lines, [Line { time: Some(1.25), text: "Timed".into() }]);
+    }
+
+    #[test]
+    fn server_empty_and_legacy_lyrics() {
+        use crate::subsonic::tests::{fake, ok};
+        use std::sync::Arc;
+        let (empty_url, _) = fake(Arc::new(|_, _| (200, ok(r#""lyricsList":{}"#))));
+        let (conn, track) = remote_track(&empty_url, "songLyrics");
+        assert_eq!(get(&conn, &track, false), Lyrics::none());
+
+        let (legacy_url, log) = fake(Arc::new(|_, _| {
+            (200, ok(r#""lyrics":{"artist":"Ann","title":"Song","value":"[offset:500]\n[00:10.00]Old way"}"#))
+        }));
+        let (conn, track) = remote_track(&legacy_url, "");
+        let l = get(&conn, &track, false);
+        assert_eq!((l.source, l.synced), ("server", true));
+        assert_eq!(l.lines, [Line { time: Some(9.5), text: "Old way".into() }]);
+        let log = log.lock().unwrap();
+        assert_eq!(log[0].0, "getLyrics");
+        assert_eq!((log[0].1["artist"][0].as_str(), log[0].1["title"][0].as_str()), ("Ann", "Song"));
+
+        let (plain_url, _) = fake(Arc::new(|_, _| (200, ok(r#""lyrics":{"value":"\nA\n\n\nB\n"}"#))));
+        let (conn, track) = remote_track(&plain_url, "");
+        let l = get(&conn, &track, false);
+        assert_eq!((l.source, l.synced), ("server", false));
+        let got: Vec<&str> = l.lines.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(got, ["A", "", "B"]);
+    }
+
+    #[test]
+    fn server_wins_over_cached_lrclib_and_failure_falls_through() {
+        use crate::subsonic::tests::{fake, ok};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let fail = Arc::new(AtomicBool::new(false));
+        let fail2 = fail.clone();
+        let (url, _) = fake(Arc::new(move |_, _| {
+            if fail2.load(Ordering::SeqCst) {
+                return (500, String::new());
+            }
+            (200, ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":true,"line":[{"start":1000,"value":"From server"}]}]}"#))
+        }));
+        let (conn, track) = remote_track(&url, "songLyrics");
+        let rec: LrclibRecord =
+            serde_json::from_str(r#"{"instrumental":false,"plainLyrics":"From LRCLIB","duration":180}"#).unwrap();
+        store(&conn, track.id, Some(&rec)).unwrap();
+
+        let l = get(&conn, &track, true);
+        assert_eq!((l.source, l.synced, l.lines[0].text.as_str()), ("server", true, "From server"));
+        assert_eq!(cached(&conn, track.id).unwrap().unwrap().unwrap().lines[0].text, "From LRCLIB");
+
+        fail.store(true, Ordering::SeqCst);
+        let l = get(&conn, &track, true);
+        assert_eq!((l.source, l.synced, l.lines[0].text.as_str()), ("lrclib", false, "From LRCLIB"));
+        assert_eq!(get(&conn, &track, false), Lyrics::none());
     }
 
     /// Needs network: cargo test --lib lrclib_live -- --ignored --nocapture

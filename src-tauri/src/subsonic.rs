@@ -12,6 +12,7 @@ const CLIENT: &str = "Honeycomb";
 /// A page of 500 songs with every OpenSubsonic field is around 1 MB.
 const MAX_ANSWER: u64 = 32 * 1024 * 1024;
 const PLAYLIST_CHUNK: usize = 200;
+const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Auth {
@@ -25,6 +26,7 @@ pub struct Client {
     pub user: String,
     pub auth: Auth,
     pub form_post: bool,
+    pub song_lyrics: bool,
     agent: ureq::Agent,
 }
 
@@ -87,13 +89,31 @@ pub struct ServerInfo {
     pub extensions: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LyricLine {
+    /// Milliseconds from the start; None for unsynced lyrics.
+    pub start: Option<f64>,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SongLyrics {
+    Structured {
+        synced: bool,
+        /// Milliseconds; positive makes lines appear sooner.
+        offset: f64,
+        lines: Vec<LyricLine>,
+    },
+    Text(String),
+}
+
 impl Client {
     pub fn new(base: &str, user: &str, auth: Auth) -> Client {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(60))
             .build();
-        Client { base: normalize_url(base), user: user.to_string(), auth, form_post: false, agent }
+        Client { base: normalize_url(base), user: user.to_string(), auth, form_post: false, song_lyrics: false, agent }
     }
 
     /// Present a client certificate from a .p12 file on every request, for
@@ -125,9 +145,16 @@ impl Client {
     }
 
     fn call(&self, endpoint: &str, params: &[(&str, &str)]) -> Result<Value> {
+        self.call_with(endpoint, params, None)
+    }
+
+    fn call_with(&self, endpoint: &str, params: &[(&str, &str)], timeout: Option<Duration>) -> Result<Value> {
         let mut r = self.request(endpoint);
         for (k, v) in params {
             r = r.query(k, v);
+        }
+        if let Some(t) = timeout {
+            r = r.timeout(t);
         }
         finish(endpoint, r.call())
     }
@@ -314,6 +341,73 @@ impl Client {
     pub fn cover(&self, id: &str, size: u32) -> ureq::Request {
         self.request("getCoverArt").query("id", id).query("size", &size.to_string())
     }
+
+    pub fn lyrics(&self, id: &str, artist: &str, title: &str) -> Result<Option<SongLyrics>> {
+        if self.song_lyrics {
+            if id.is_empty() {
+                return Ok(None);
+            }
+            #[derive(Deserialize, Default)]
+            #[serde(rename_all = "camelCase", default)]
+            struct WireLine {
+                start: Option<f64>,
+                value: Option<String>,
+            }
+            #[derive(Deserialize, Default)]
+            #[serde(rename_all = "camelCase", default)]
+            struct Structured {
+                synced: Option<bool>,
+                offset: Option<f64>,
+                line: Option<Vec<WireLine>>,
+            }
+            #[derive(Deserialize, Default)]
+            #[serde(rename_all = "camelCase", default)]
+            struct List {
+                structured_lyrics: Option<Vec<Structured>>,
+            }
+            let inner = self.call_with("getLyricsBySongId", &[("id", id)], Some(LYRICS_TIMEOUT))?;
+            let list: List = extract("getLyricsBySongId", inner, "lyricsList")?;
+            let mut best: Option<(f64, Vec<LyricLine>)> = None;
+            for entry in list.structured_lyrics.unwrap_or_default() {
+                let lines: Vec<LyricLine> = entry
+                    .line
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|l| LyricLine { start: l.start, value: l.value.unwrap_or_default() })
+                    .collect();
+                if !lines.iter().any(|l| !l.value.trim().is_empty()) {
+                    continue;
+                }
+                let synced = entry.synced.unwrap_or(false) && lines.iter().any(|l| l.start.is_some());
+                let offset = entry.offset.unwrap_or(0.0);
+                if synced {
+                    return Ok(Some(SongLyrics::Structured { synced: true, offset, lines }));
+                }
+                if best.is_none() {
+                    best = Some((offset, lines));
+                }
+            }
+            return Ok(best.map(|(offset, lines)| SongLyrics::Structured { synced: false, offset, lines }));
+        }
+        let mut params = Vec::new();
+        if !artist.is_empty() {
+            params.push(("artist", artist));
+        }
+        if !title.is_empty() {
+            params.push(("title", title));
+        }
+        if params.is_empty() {
+            return Ok(None);
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Legacy {
+            value: Option<String>,
+        }
+        let inner = self.call_with("getLyrics", &params, Some(LYRICS_TIMEOUT))?;
+        let legacy: Legacy = extract("getLyrics", inner, "lyrics")?;
+        Ok(legacy.value.filter(|s| !s.trim().is_empty()).map(SongLyrics::Text))
+    }
 }
 
 fn finish(endpoint: &str, resp: std::result::Result<ureq::Response, ureq::Error>) -> Result<Value> {
@@ -340,8 +434,8 @@ fn finish(endpoint: &str, resp: std::result::Result<ureq::Response, ureq::Error>
 
 fn extract<T: DeserializeOwned + Default>(endpoint: &str, inner: Value, key: &str) -> Result<T> {
     match inner.get(key) {
-        Some(v) => serde_json::from_value(v.clone()).with_context(|| format!("{endpoint}: unexpected {key}")),
-        None => Ok(T::default()),
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).with_context(|| format!("{endpoint}: unexpected {key}")),
+        _ => Ok(T::default()),
     }
 }
 
@@ -762,5 +856,103 @@ pub(crate) mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].endpoint, "createPlaylist");
         assert_eq!(log[0].params["songId"].as_slice(), &songs[..200]);
+    }
+
+    #[test]
+    fn structured_lyrics_read_synced_unsynced_priority_and_empty() {
+        let (url, log) = fake(Arc::new(|_, q| match q.get("id").and_then(|v| v.first()).map(String::as_str) {
+            Some("synced") => (
+                200,
+                ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":true,"offset":500,"line":[{"start":12500,"value":"First"},{"start":5000,"value":"Intro"}]}]}"#),
+            ),
+            Some("unsynced") => (
+                200,
+                ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":false,"line":[{"value":"Line one"},{"value":""},{"value":"Line two"}]}]}"#),
+            ),
+            Some("second") => (
+                200,
+                ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":false,"line":[{"value":"Plain"}]},{"lang":"eng","synced":true},{"lang":"eng","synced":true,"offset":-250,"line":[{"start":1000,"value":"Timed"}]}]}"#),
+            ),
+            Some("two-unsynced") => (
+                200,
+                ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":false,"line":[{"value":"First plain"}]},{"lang":"fra","synced":false,"line":[{"value":"Second plain"}]}]}"#),
+            ),
+            Some("empty-list") => (200, ok(r#""lyricsList":{}"#)),
+            Some("empty-lines") => (200, ok(r#""lyricsList":{"structuredLyrics":[{"lang":"eng","synced":true,"line":[]},{"lang":"eng","synced":false,"line":[{"value":"   "}]}]}"#)),
+            _ => (200, ok("")),
+        }));
+        let mut c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        c.song_lyrics = true;
+
+        assert_eq!(
+            c.lyrics("synced", "Ann", "Song").unwrap(),
+            Some(SongLyrics::Structured {
+                synced: true,
+                offset: 500.0,
+                lines: vec![
+                    LyricLine { start: Some(12500.0), value: "First".into() },
+                    LyricLine { start: Some(5000.0), value: "Intro".into() },
+                ],
+            })
+        );
+        {
+            let log = log.lock().unwrap();
+            assert_eq!((log[0].0.as_str(), log[0].1["id"][0].as_str()), ("getLyricsBySongId", "synced"));
+        }
+
+        assert_eq!(
+            c.lyrics("unsynced", "Ann", "Song").unwrap(),
+            Some(SongLyrics::Structured {
+                synced: false,
+                offset: 0.0,
+                lines: vec![
+                    LyricLine { start: None, value: "Line one".into() },
+                    LyricLine { start: None, value: "".into() },
+                    LyricLine { start: None, value: "Line two".into() },
+                ],
+            })
+        );
+
+        assert_eq!(
+            c.lyrics("second", "Ann", "Song").unwrap(),
+            Some(SongLyrics::Structured {
+                synced: true,
+                offset: -250.0,
+                lines: vec![LyricLine { start: Some(1000.0), value: "Timed".into() }],
+            })
+        );
+
+        assert_eq!(
+            c.lyrics("two-unsynced", "Ann", "Song").unwrap(),
+            Some(SongLyrics::Structured {
+                synced: false,
+                offset: 0.0,
+                lines: vec![LyricLine { start: None, value: "First plain".into() }],
+            })
+        );
+
+        assert_eq!(c.lyrics("empty-list", "Ann", "Song").unwrap(), None);
+        assert_eq!(c.lyrics("empty-lines", "Ann", "Song").unwrap(), None);
+        assert_eq!(c.lyrics("missing", "Ann", "Song").unwrap(), None);
+    }
+
+    #[test]
+    fn legacy_lyrics_use_get_lyrics() {
+        let (url, log) = fake(Arc::new(|_, q| match q.get("title").and_then(|v| v.first()).map(String::as_str) {
+            Some("Found") => (200, ok(r#""lyrics":{"artist":"Ann","title":"Found","value":"[00:02.00]Hello"}"#)),
+            Some("Blank") => (200, ok(r#""lyrics":{"artist":"Ann","title":"Blank","value":"  \n "}"#)),
+            _ => (200, ok(r#""lyrics":{}"#)),
+        }));
+        let c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        assert!(!c.song_lyrics);
+
+        assert_eq!(c.lyrics("s1", "Ann", "Found").unwrap(), Some(SongLyrics::Text("[00:02.00]Hello".into())));
+        let log = log.lock().unwrap();
+        assert_eq!(log[0].0, "getLyrics");
+        assert_eq!((log[0].1["artist"][0].as_str(), log[0].1["title"][0].as_str()), ("Ann", "Found"));
+        drop(log);
+
+        assert_eq!(c.lyrics("s1", "Ann", "Blank").unwrap(), None);
+        assert_eq!(c.lyrics("s1", "Ann", "Missing").unwrap(), None);
     }
 }

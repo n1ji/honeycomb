@@ -275,7 +275,7 @@ export interface SyncReport {
 }
 
 export interface Lyrics {
-  source: "embedded" | "file" | "lrclib" | "none";
+  source: "embedded" | "file" | "server" | "lrclib" | "none";
   synced: boolean;
   instrumental: boolean;
   lines: { time: number | null; text: string }[];

@@ -31,7 +31,7 @@
 
 **Play**
 - Gapless MP3, FLAC, AAC, ALAC, Ogg Vorbis, WAV and AIFF, with ReplayGain by track or album.
-- Synced lyrics from the file, a `.lrc` next to it, or [LRCLIB](https://lrclib.net) (the online lookup can be turned off).
+- Synced lyrics from the file, a `.lrc` next to it, your music server or [LRCLIB](https://lrclib.net) (the online lookup can be turned off).
 - A quality badge that shows the whole path from the file to your speakers.
 - **Listening mode** for enjoying music with big covers, and **Advanced mode** for looking after a library. Ctrl/⌘ + L switches without stopping the song.
 
@@ -170,7 +170,7 @@ src-tauri/src/
   kaseki.rs          Kaseki audio engine: decoder thread, ring buffer, resampling, output (symphonia + rubato + cpal)
   scanner.rs         background library scanning
   meta.rs            tag and artwork reading/writing (lofty)
-  lyrics.rs          lyrics from tags, .lrc files and LRCLIB
+  lyrics.rs          lyrics from tags, .lrc files, music servers and LRCLIB
   importer.rs        import from iTunes-format library XML and M3U
   media.rs           media keys and the system Now Playing controls
   version.rs         the update check

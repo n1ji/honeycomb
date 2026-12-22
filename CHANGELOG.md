@@ -21,6 +21,7 @@ and uses it as the GitHub release notes.
 - Server playlists behave better now: syncing keeps songs that are only on your computer, very long playlists get through instead of getting stuck, and Honeycomb tells you if the server refuses a change. Playlists the server doesn't let you change now show a small lock and no longer take songs.
 - A handful of small visual fixes: song list columns line up with their headers and scroll sideways in narrow windows, long playlist menus stay on screen, and color pickers and empty stars are easier to see.
 - Scrolling in Listening mode no longer stops when the library updates in the background.
+- Songs from a music server (Navidrome and other Subsonic or OpenSubsonic servers) now show the lyrics stored on the server, synced or plain, before falling back to LRCLIB. Your server's lyrics are used even when online lyrics lookup is turned off.
 
 ## 0.3.0, 2026-11-30
 

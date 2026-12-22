@@ -699,7 +699,7 @@ export async function openSettings() {
     h(
       "p",
       { class: "muted" },
-      "Lyrics in the file or a .lrc file next to it are always used. Online lookup asks LRCLIB (lrclib.net, a free lyrics database) for the rest, sending the song's title, artist, album and length.",
+      "Lyrics in the file, a .lrc file next to it or on your music server are always used. Online lookup asks LRCLIB (lrclib.net, a free lyrics database) for the rest, sending the song's title, artist, album and length.",
     ),
     ...listeningSection(),
     ...pluginsSection(),

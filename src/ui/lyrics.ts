@@ -5,6 +5,7 @@ import { h } from "../util";
 const SOURCES: Record<Lyrics["source"], string> = {
   embedded: "From the file's tags",
   file: "From a .lrc file",
+  server: "From your server",
   lrclib: "From LRCLIB",
   none: "",
 };
@@ -45,7 +46,12 @@ export function mountLyrics(box: HTMLElement) {
     lyrics = l;
     current = -1;
     if (l.instrumental) return message("Instrumental");
-    if (!l.lines.length) return message(store.settings.lyricsOnline === "off" ? "No lyrics in this file." : "No lyrics found.");
+    if (!l.lines.length) {
+      if (store.settings.lyricsOnline !== "off") return message("No lyrics found.");
+      const remote =
+        trackId !== null && (store.remote.has(trackId) || Boolean(store.tracks.get(trackId)?.path.startsWith("subsonic://")));
+      return message(remote && store.remote.get(trackId!) !== "local-only" ? "No lyrics on your server." : "No lyrics in this file.");
+    }
     lineEls = l.lines.map((line) => {
       const el = h("div", { class: `lyric${line.text ? "" : " gap"}` }, line.text || " ");
       if (l.synced && line.time !== null) {

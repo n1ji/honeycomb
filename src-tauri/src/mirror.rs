@@ -130,7 +130,9 @@ pub fn client(conn: &Connection, id: i64) -> Result<Client> {
         .ok_or_else(|| anyhow!("no such server"))?;
     let secret = secrets::get(conn, &secret_key(id)).ok_or_else(|| anyhow!("The password for {url} isn't in the keychain any more"))?;
     let mut c = Client::new(&url, &user, if auth == "apikey" { Auth::ApiKey(secret) } else { Auth::Password(secret) });
-    c.form_post = extensions.split(',').any(|e| e.trim() == "formPost");
+    let has = |ext| extensions.split(',').any(|e| e.trim() == ext);
+    c.form_post = has("formPost");
+    c.song_lyrics = has("songLyrics");
     if let Some(x) = CTX.get() {
         if let Ok(p12) = fs::read(x.data_dir.join("certs").join(format!("{id}.p12"))) {
             let pw = secrets::get(conn, &cert_key(id)).unwrap_or_default();
@@ -721,6 +723,13 @@ fn remote_of(conn: &Connection, track_id: i64) -> Result<Option<(i64, String)>> 
     Ok(conn
         .query_row("SELECT source_id, remote_id FROM remote_tracks WHERE track_id = ?1", [track_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?)
+}
+
+pub fn track_client(conn: &Connection, track_id: i64) -> Result<Option<(Client, String)>> {
+    let Some((source, rid)) = remote_of(conn, track_id)? else {
+        return Ok(None);
+    };
+    Ok(Some((client(conn, source)?, rid)))
 }
 
 fn queue(conn: &Connection, source: i64, kind: &str, target: &str, value: i64, replace: bool) -> Result<()> {
@@ -1863,6 +1872,20 @@ mod tests {
         let sent = log.last().unwrap();
         assert_eq!((sent.method.as_str(), sent.endpoint.as_str(), &sent.query), ("POST", "createPlaylist", &None));
         assert_eq!(sent.params["songId"], rids);
+    }
+
+    #[test]
+    fn song_lyrics_extension_is_matched_exactly() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = library();
+        conn.execute("UPDATE sources SET extensions = 'songLyrics2,mysongLyrics' WHERE id = 1", []).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        assert!(!client(&conn, 1).unwrap().song_lyrics);
+
+        conn.execute("UPDATE sources SET extensions = 'formPost, songLyrics ,apiKeyAuthentication' WHERE id = 1", []).unwrap();
+        forget_client(1);
+        assert!(client(&conn, 1).unwrap().song_lyrics);
     }
 
     #[test]
