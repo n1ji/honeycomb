@@ -4,6 +4,7 @@ import { queueNoteTooltip } from "../queuenotes";
 import { store } from "../store";
 import { fmtTime, h, heart } from "../util";
 import { ratingStars, run, setLoved } from "./actions";
+import { icon } from "./icons";
 import { saveSetting } from "./layout";
 import { mountLyrics } from "./lyrics";
 import { openMenu, SEP } from "./menu";
@@ -46,7 +47,7 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
     "section",
     { class: "ln-now" },
     bg,
-    h("button", { class: "ln-now-close", type: "button", title: "Back to the library (Esc)", onclick: () => close() }, "⌄"),
+    h("button", { class: "ln-now-close", type: "button", title: "Back to the library (Esc)", onclick: () => close() }, icon("down")),
     h("div", { class: "ln-now-main" }, h("div", { class: "ln-now-stage" }, artBox, meta), h("div", { class: "ln-now-side" }, tabs, lyricsBox, queue)),
   );
   root.append(el);

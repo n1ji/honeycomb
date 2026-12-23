@@ -3006,14 +3006,21 @@ input[type="color"]::-webkit-color-swatch {
   left: 14px;
   z-index: 1;
   width: 34px;
-  height: 30px;
+  height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 20px;
-  line-height: 1;
   cursor: pointer;
+}
+
+.ln-now-close .icon {
+  width: 20px;
+  height: 20px;
+  display: block;
 }
 
 .ln-now-close:hover {

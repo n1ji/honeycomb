@@ -19,7 +19,7 @@ and uses it as the GitHub release notes.
 - Media keys and the Windows Now Playing display work for songs with a cover now. Before, Windows showed nothing for them, and pause didn't pause.
 - Pressing Play (or Space) with an empty queue now starts the list you're looking at, from the selected song if there is one.
 - Server playlists behave better now: syncing keeps songs that are only on your computer, very long playlists get through instead of getting stuck, and Honeycomb tells you if the server refuses a change. Playlists the server doesn't let you change now show a small lock and no longer take songs.
-- A handful of small visual fixes: song list columns line up with their headers and scroll sideways in narrow windows, long playlist menus stay on screen, and color pickers and empty stars are easier to see.
+- A handful of small visual fixes: song list columns line up with their headers and scroll sideways in narrow windows, long playlist menus stay on screen, color pickers and empty stars are easier to see, and the arrow that closes Now Playing in Listening mode sits in the middle of its button.
 - The stars in the Now Playing panel are clickable now, so you can rate the playing song right there.
 - Scrolling in Listening mode no longer stops when the library updates in the background.
 - Songs from a music server (Navidrome and other Subsonic or OpenSubsonic servers) now show the lyrics stored on the server, synced or plain, before falling back to LRCLIB. Your server's lyrics are used even when online lyrics lookup is turned off.
