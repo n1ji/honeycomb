@@ -1,6 +1,6 @@
 // Endless queue plugin: watches the queue and tops it up before it runs out.
 
-import { curveAtEnd, curveTarget, genresOf, hardnessOf, pickWithReasons, PRESETS } from "./picker.js";
+import { curveAtEnd, curveTarget, genresOf, hardnessOf, hasSound, pickWithReasons, PRESETS } from "./picker.js";
 
 /** @typedef {import("../../src/plugin-api").PluginContext} PluginContext */
 
@@ -61,6 +61,8 @@ export function activate(ctx) {
   let curveBaseHardness = null;
   /** @type {number | null} */
   let curveBaseBpm = null;
+  /** @type {{ grit: number, punch: number, density: number } | null} */
+  let curveBaseSound = null;
   let curveStep = 0;
   /** Upcoming auto-added tracks belonging to the active curve (subset of `autoCounts`). */
   const curveAutoCounts = new Map();
@@ -195,13 +197,18 @@ export function activate(ctx) {
     curveBaseHardness !== null &&
     curveAtEnd(direction, curveBaseHardness, curveBaseBpm, curveStep, nudgeHardness, nudgeTempo);
 
+  const shiftSound = (s, by) => {
+    const move = (v) => Math.max(0, Math.min(100, v + by));
+    return { grit: move(s.grit), punch: move(s.punch), density: move(s.density) };
+  };
+
   const curvePickOpts = (count) => {
     if (direction === "steady" || curveBaseHardness === null) return {};
     const targets = [];
     for (let i = 1; i <= count; i++) {
       targets.push(curveTarget(direction, curveBaseHardness, curveBaseBpm, curveStep + i, nudgeHardness, nudgeTempo));
     }
-    return { targets, direction, baseHardness: curveBaseHardness };
+    return { targets, direction, baseHardness: curveBaseHardness, baseSound: curveBaseSound && shiftSound(curveBaseSound, nudgeHardness) };
   };
 
   const pickOpts = (q, extra = {}) => ({
@@ -299,6 +306,7 @@ export function activate(ctx) {
     direction = "steady";
     curveBaseHardness = null;
     curveBaseBpm = null;
+    curveBaseSound = null;
     curveStep = 0;
     curveAutoCounts.clear();
     lastPlayedCounts.clear();
@@ -341,7 +349,9 @@ export function activate(ctx) {
       if (tailId !== undefined && tracks[i].id === tailId) tailTrack = tracks[i];
     }
     const w = weights();
+    const heard = hasSound(curTrack) ? curTrack : hasSound(tailTrack) ? tailTrack : null;
     return {
+      sound: heard && { grit: heard.grit, punch: heard.punch, density: heard.density },
       hardness: hardnessOf(curTrack, w) ?? hardnessOf(tailTrack, w) ?? 50,
       bpm: (curTrack?.bpm && curTrack.bpm > 0 ? curTrack.bpm : null) ?? (tailTrack?.bpm && tailTrack.bpm > 0 ? tailTrack.bpm : null),
     };
@@ -359,6 +369,8 @@ export function activate(ctx) {
     const t = hardnessTarget();
     curveBaseHardness = hardnessMode() === "target" ? (Number.isFinite(t) ? t : 50) : a.hardness;
     curveBaseBpm = a.bpm;
+    // With a hardness target, the climb starts there instead of at the song's own hardness.
+    curveBaseSound = a.sound && shiftSound(a.sound, curveBaseHardness - hardnessOf(a.sound, weights()));
   };
 
   const setDirection = async (next) => {

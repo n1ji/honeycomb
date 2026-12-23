@@ -17,6 +17,11 @@ const CURVE_TEMPO_DOWN_CAP = 0.87;
 const CURVE_SLACK = 2;
 const CURVE_LEVEL_SLACK = 8;
 const CURVE_AXIS_SLACK = 10;
+const CURVE_STYLE_SLACK = 15;
+/** The climb stops where only this many fitting songs are left beyond it. */
+const CURVE_ROOM = 12;
+const CURVE_LEAST = 6;
+const SHORTEST = 45;
 const CURVE_HARDNESS_JUMP = 15;
 const CURVE_TEMPO_JUMP = 0.2;
 
@@ -247,6 +252,7 @@ function topK(items, k) {
  * @param {{ hardness?: number | null, bpm?: number | null }[] | null} [o.targets] per-position targets
  * @param {"steady" | "up" | "down"} [o.direction] active curve direction (for reasons)
  * @param {number | null} [o.baseHardness] anchored base hardness (for reasons)
+ * @param {{ grit: number, punch: number, density: number } | null} [o.baseSound] sound of the song a direction started from
  * @returns {{ id: number, why: string }[]}
  */
 export function pickWithReasons(
@@ -273,6 +279,7 @@ export function pickWithReasons(
     targets = null,
     direction = "steady",
     baseHardness = null,
+    baseSound = null,
   },
 ) {
   if (!tracks.length || count <= 0) return [];
@@ -318,7 +325,7 @@ export function pickWithReasons(
     }
     allowed.push(t);
     if (gs && seedGenres.size && gs.some((g) => seedGenres.has(g))) seedGenreMatches.add(t.id);
-    if (!queued.has(t.id) && !skipped.has(t.id) && now - (t.lastPlayed ?? 0) > HALF_DAY) {
+    if (!queued.has(t.id) && !skipped.has(t.id) && now - (t.lastPlayed ?? 0) > HALF_DAY && !(t.duration < SHORTEST)) {
       pool.push(t);
     }
   }
@@ -506,6 +513,38 @@ export function pickWithReasons(
       if (h === null) anyNullHardness = true;
     }
 
+    const style = curveDir && hasSound(baseSound) ? baseSound : null;
+    const sign = curveDir === "down" ? -1 : 1;
+    const axes = ["grit", "punch", "density"];
+    const leavesStyle = (t) => axes.some((axis) => t[axis] * sign < style[axis] * sign - CURVE_STYLE_SLACK);
+    if (style) {
+      const goal = posBpm[slots - 1];
+      const fitting = pool
+        .filter((t) => hasSound(t) && !leavesStyle(t) && (goal === null || (hasBpm(t) && tempoGap(goal, t.bpm) <= 0.1)))
+        .map((t) => hardnessOf(t, weights) * sign)
+        .sort((a, b) => b - a);
+      if (fitting.length) {
+        const least = hardnessOf(style, weights) * sign + CURVE_LEAST;
+        const end = Math.max(least, fitting[Math.min(CURVE_ROOM, Math.floor(fitting.length / 3))]);
+        for (let p = 0; p < slots; p++) {
+          if (posHardness[p] !== null) posHardness[p] = clamp(Math.min(posHardness[p] * sign, end) * sign, 0, 100);
+        }
+      }
+    }
+
+    /** Per position, the starting song's sound moved along by as much as the target. */
+    const goals = posHardness.map((target) => {
+      if (!style || target === null) return null;
+      const moved = target - hardnessOf(style, weights);
+      return axes.map((axis) => clamp(style[axis] + moved, 0, 100));
+    });
+    const styleFit = (t, goal) => {
+      const dg = t.grit - goal[0];
+      const dp = t.punch - goal[1];
+      const dd = t.density - goal[2];
+      return 4 * Math.max(0, 1 - Math.sqrt((dg * dg + dp * dp + dd * dd) / 3) / 40);
+    };
+
     const k = Math.max(slots * 8, 64);
     const useHeaps = pool.length > k;
     const heaps = useHeaps ? Array.from({ length: slots }, () => topK(pool, k)) : null;
@@ -539,6 +578,7 @@ export function pickWithReasons(
           const ph = posHardness[p];
           if (ph !== null) {
             s += hardnessFit(h > ph ? h - ph : ph - h);
+            if (goals[p]) s += styleFit(t, goals[p]);
           } else if (refSoundBonus > 0) {
             s += refSoundBonus;
           }
@@ -587,7 +627,6 @@ export function pickWithReasons(
     let climbBpm = prevBpm;
     /** The last two measured songs, newest first. */
     let climb = hasSound(last) ? [last] : [];
-    const sign = curveDir === "down" ? -1 : 1;
     /** Once the targets stop moving, songs may wander a little both ways. */
     const slackAt = (goals, p) => (goals.length > 1 && goals[p] === goals[p ? p - 1 : 1] ? CURVE_LEVEL_SLACK : CURVE_SLACK);
     /** Whether a song's sound moves against the direction, coming from the songs before it. */
@@ -596,7 +635,8 @@ export function pickWithReasons(
       const from = hardnessOf(climb[0], weights) * sign;
       const floor = posHardness[p] === null ? from : Math.min(from, posHardness[p] * sign);
       if (hardnessOf(t, weights) * sign < floor - slackAt(posHardness, p)) return true;
-      return ["grit", "punch", "density"].some(
+      if (style) return leavesStyle(t) || hardnessOf(t, weights) * sign < hardnessOf(style, weights) * sign - CURVE_SLACK;
+      return axes.some(
         (axis) => t[axis] * sign < Math.min(...climb.map((c) => c[axis] * sign)) - CURVE_AXIS_SLACK,
       );
     };
@@ -617,18 +657,28 @@ export function pickWithReasons(
       const near = artists.slice(-ARTIST_GAP);
       let chosen = null;
       let fallback = null;
+      let inStyle = null;
+      let inStyleGap = Infinity;
       for (let j = 0; j < ranked.length; j++) {
         const t = ranked[j].t;
         if (used.has(t.id)) continue;
         const a = artistOf(t);
         if ((a && near.includes(a)) || copies.has(t)) continue;
         fallback ??= t;
+        if (style && hasSound(t) && !soundGoesBack(t, p)) {
+          // Out of songs at this tempo: keep the style and take the smallest tempo change.
+          const gap = climbBpm !== null && hasBpm(t) ? tempoGap(climbBpm, t.bpm) : 1;
+          if (gap < inStyleGap) {
+            inStyle = t;
+            inStyleGap = gap;
+          }
+        }
         if (!offCourse(t, p)) {
           chosen = t;
           break;
         }
       }
-      chosen ??= fallback;
+      chosen ??= inStyle ?? fallback;
       if (!chosen && useHeaps) {
         let bestScore = -Infinity;
         for (let i = 0; i < pool.length; i++) {
@@ -647,6 +697,7 @@ export function pickWithReasons(
           if (hasSound(t)) {
             if (posHardness[p] !== null) {
               s += hardnessFit(Math.abs(wg * t.grit + wp * t.punch + wd * t.density - posHardness[p]));
+              if (goals[p]) s += styleFit(t, goals[p]);
             } else if (refSound) {
               s += soundWeight * Math.max(0, 1 - soundDist(t, refSound, wg, wp, wd) / 0.45);
             }

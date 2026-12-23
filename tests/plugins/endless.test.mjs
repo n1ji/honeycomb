@@ -1424,12 +1424,43 @@ test("100k-track performance smoke test with per-position targets completes unde
     targets,
     direction: "up",
     baseHardness: 40,
+    baseSound: { grit: 40, punch: 40, density: 40 },
     random: () => 0.5,
   });
   const ms = performance.now() - t0;
   assert.equal(res.length, 10);
   assert.equal(new Set(res.map((r) => r.id)).size, 10);
   assert.ok(ms < 250, `100k targeted pick took ${ms.toFixed(1)} ms (budget < 250 ms)`);
+});
+
+test("a direction keeps the starting song's style and level all the way, and stops where fitting songs run out", () => {
+  const start = song(1, { title: "Start", grit: 80, punch: 65, density: 60, bpm: 130, duration: 200 });
+  // 40 songs with the same kind of sound up to 85, and lots of harder ones that are all distortion and no punch.
+  const fitting = Array.from({ length: 40 }, (_, i) =>
+    song(100 + i, { title: `Fits ${i}`, grit: 78 + (i % 10), punch: 63 + (i % 10), density: 60 + (i % 10), bpm: 130 + (i % 12), duration: 200 }));
+  const flat = Array.from({ length: 200 }, (_, i) =>
+    song(500 + i, { title: `Flat ${i}`, grit: 100, punch: 20 + (i % 20), density: 95, bpm: 130 + (i % 15), duration: 200, loved: true, rating: 10 }));
+  const lib = [start, ...fitting, ...flat];
+  const queue = [1];
+  for (let batch = 0; batch < 3; batch++) {
+    const ids = pick(lib, {
+      ...options,
+      queue,
+      count: 10,
+      targets: Array.from({ length: 10 }, (_, i) => curveTarget("up", 68, 130, batch * 10 + i + 1)),
+      direction: "up",
+      baseHardness: 68,
+      baseSound: { grit: 80, punch: 65, density: 60 },
+    });
+    assert.ok(ids.every((id) => id < 500), `batch ${batch}: ${ids}`);
+    queue.push(...ids);
+  }
+});
+
+test("jingles are left out unless the library has little else", () => {
+  const lib = [song(1), song(2, { duration: 21, loved: true, rating: 10 }), ...Array.from({ length: 8 }, (_, i) => song(3 + i, { duration: 180 }))];
+  assert.ok(!pick(lib, { ...options, count: 5 }).includes(2));
+  assert.deepEqual(pick([song(1), song(2, { duration: 21 })], { ...options, count: 1 }), [2]);
 });
 
 test("the same song saved twice comes up once, in every mode", () => {
