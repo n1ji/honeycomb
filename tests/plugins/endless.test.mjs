@@ -1432,6 +1432,41 @@ test("100k-track performance smoke test with per-position targets completes unde
   assert.ok(ms < 250, `100k targeted pick took ${ms.toFixed(1)} ms (budget < 250 ms)`);
 });
 
+test("a direction doesn't step back, jump ahead, or lose its punch, even for a matching genre", () => {
+  const near = { genre: "Breakcore", loved: true, rating: 10 };
+  const from = song(1, { genre: "Breakcore", grit: 78, punch: 31, density: 85, bpm: 133 });
+  const next = song(2, { genre: "Jazz", grit: 80, punch: 38, density: 84, bpm: 134 });
+  const first = (extra, dir = "up") =>
+    pickWithReasons([from, next, song(3, { ...near, ...extra })], {
+      ...options,
+      count: 1,
+      targets: [{ hardness: dir === "up" ? 67 : 62, bpm: dir === "up" ? 134 : 132 }],
+      direction: dir,
+      baseHardness: 64.6,
+    })[0].id;
+
+  assert.equal(first({ grit: 81, punch: 37, density: 84, bpm: 134 }), 3, "the matching genre wins when it fits");
+  assert.equal(first({ grit: 99, punch: 4, density: 92, bpm: 133 }), 2, "loud, but nothing hits");
+  assert.equal(first({ grit: 70, punch: 30, density: 80, bpm: 134 }), 2, "softer");
+  assert.equal(first({ grit: 97, punch: 100, density: 69, bpm: 134 }), 2, "far harder than its turn");
+  assert.equal(first({ grit: 80, punch: 38, density: 84, bpm: 126 }), 2, "slower");
+  assert.equal(first({ grit: 80, punch: 38, density: 84, bpm: 97 }), 2, "another tempo altogether");
+  assert.equal(first({ grit: 80, punch: 38, density: 84, bpm: 67 }), 3, "half tempo still counts as the same");
+});
+
+test("with nothing better left, a song that steps back is picked but not called building up or shown as slower", () => {
+  const only = (cand) =>
+    pickWithReasons([song(1, { genre: "Jazz", grit: 60, punch: 60, density: 60, bpm: 130 }), song(2, { genre: "Metal", ...cand })], {
+      ...options,
+      count: 1,
+      targets: [{ hardness: 53, bpm: 131 }],
+      direction: "up",
+      baseHardness: 40,
+    })[0].why;
+  assert.equal(only({ grit: 45, punch: 45, density: 45, bpm: 130 }), "same tempo");
+  assert.equal(only({ grit: 60, punch: 60, density: 60, bpm: 125 }), "building up");
+});
+
 test("Build up and Wind down in main.js track n across batches, removals, skips, nudges, direction changes, resets, More like this, and turning off", async (t) => {
   const realRandom = Math.random;
   Math.random = () => 0.5;

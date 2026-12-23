@@ -12,6 +12,11 @@ const CURVE_HARDNESS_CAP = 36;
 const CURVE_TEMPO_STEP = 1.01;
 const CURVE_TEMPO_UP_CAP = 1.15;
 const CURVE_TEMPO_DOWN_CAP = 0.87;
+const CURVE_SLACK = 2;
+const CURVE_LEVEL_SLACK = 8;
+const CURVE_AXIS_SLACK = 10;
+const CURVE_HARDNESS_JUMP = 15;
+const CURVE_TEMPO_JUMP = 0.2;
 
 export const FORGOTTEN_ALBUM_BONUS = 1;
 
@@ -455,6 +460,9 @@ export function pickWithReasons(
             ? wg * refSound.grit + wp * refSound.punch + wd * refSound.density
             : null;
 
+    const hardnessFit = (dh) => (curveDir ? 5 * Math.max(0, 1 - dh / 25) : 3 * Math.max(0, 1 - dh / 35));
+    const tempoFit = (gap) => (curveDir ? 3 * Math.max(0, 1 - gap / 0.1) : tempoWeight * Math.max(0, 1 - gap / 0.15));
+
     const slots = Math.min(count, pool.length);
     /** @type {(number | null)[]} */
     const posHardness = new Array(slots);
@@ -505,8 +513,7 @@ export function pickWithReasons(
         if (tHasSound) {
           const ph = posHardness[p];
           if (ph !== null) {
-            const dh = h > ph ? h - ph : ph - h;
-            if (dh < 35) s += 3.0 * (1 - dh / 35);
+            s += hardnessFit(h > ph ? h - ph : ph - h);
           } else if (refSoundBonus > 0) {
             s += refSoundBonus;
           }
@@ -515,8 +522,7 @@ export function pickWithReasons(
           const pl = posLogBpm[p];
           if (pl !== null) {
             const oct = pl - logBpm;
-            const gap = Math.abs(oct - Math.round(oct));
-            if (gap < 0.15) s += tempoWeight * (1 - gap / 0.15);
+            s += tempoFit(Math.abs(oct - Math.round(oct)));
           }
         }
         if (useHeaps) heaps[p].push(t, s);
@@ -524,16 +530,17 @@ export function pickWithReasons(
       }
     }
 
-    const reasonForPos = (t, ph, pb) => {
+    const reasonForPos = (t, ph, pb, back) => {
       const parts = [];
       if (curveDir) {
-        if (hasSound(t) && curveBase !== null) {
+        if (!back && hasSound(t) && curveBase !== null) {
           const h = wg * t.grit + wp * t.punch + wd * t.density;
           if (curveDir === "up" && h >= curveBase + 2 - EPS) parts.push("building up");
           else if (curveDir === "down" && h <= curveBase - 2 + EPS) parts.push("winding down");
         }
         const tr = tempoReason(t, pb);
-        if (parts.length < 2 && tr) parts.push(tr);
+        const against = curveDir === "up" ? "−" : "+";
+        if (tr && !(parts.length && tr.startsWith(against))) parts.push(tr);
         if (parts.length < 2 && gotForgottenBonus(t)) parts.push("from an album you like");
       } else {
         if (gotForgottenBonus(t)) parts.push("from an album you like");
@@ -552,19 +559,51 @@ export function pickWithReasons(
     const picked = [];
     const last = looked.get(tailIds[tailIds.length - 1]);
     let prevBpm = hasBpm(last) ? last.bpm : null;
+    let climbBpm = prevBpm;
+    /** The last two measured songs, newest first. */
+    let climb = hasSound(last) ? [last] : [];
+    const sign = curveDir === "down" ? -1 : 1;
+    /** Once the targets stop moving, songs may wander a little both ways. */
+    const slackAt = (goals, p) => (goals.length > 1 && goals[p] === goals[p ? p - 1 : 1] ? CURVE_LEVEL_SLACK : CURVE_SLACK);
+    /** Whether a song's sound moves against the direction, coming from the songs before it. */
+    const soundGoesBack = (t, p) => {
+      if (!curveDir || !hasSound(t) || !climb.length) return false;
+      const from = hardnessOf(climb[0], weights) * sign;
+      const floor = posHardness[p] === null ? from : Math.min(from, posHardness[p] * sign);
+      if (hardnessOf(t, weights) * sign < floor - slackAt(posHardness, p)) return true;
+      return ["grit", "punch", "density"].some(
+        (axis) => t[axis] * sign < Math.min(...climb.map((c) => c[axis] * sign)) - CURVE_AXIS_SLACK,
+      );
+    };
+    const offCourse = (t, p) => {
+      if (!curveDir) return false;
+      if (soundGoesBack(t, p)) return true;
+      if (hasSound(t) && posHardness[p] !== null) {
+        if ((hardnessOf(t, weights) - posHardness[p]) * sign > CURVE_HARDNESS_JUMP) return true;
+      }
+      const bpm = posBpm[p];
+      if (!hasBpm(t) || bpm === null) return false;
+      if (tempoGap(bpm, t.bpm) > CURVE_TEMPO_JUMP) return true;
+      const fold = (b) => b * 2 ** Math.round(Math.log2(bpm / b)) * sign;
+      return climbBpm !== null && fold(t.bpm) < Math.min(fold(climbBpm), bpm * sign) - slackAt(posBpm, p);
+    };
     for (let p = 0; p < slots; p++) {
       const ranked = useHeaps ? heaps[p].sorted() : lists[p].sort((a, b) => b.s - a.s);
       const near = artists.slice(-ARTIST_GAP);
       let chosen = null;
+      let fallback = null;
       for (let j = 0; j < ranked.length; j++) {
         const t = ranked[j].t;
         if (used.has(t.id)) continue;
         const a = artistOf(t);
-        if (!a || !near.includes(a)) {
+        if (a && near.includes(a)) continue;
+        fallback ??= t;
+        if (!offCourse(t, p)) {
           chosen = t;
           break;
         }
       }
+      chosen ??= fallback;
       if (!chosen && useHeaps) {
         let bestScore = -Infinity;
         for (let i = 0; i < pool.length; i++) {
@@ -578,13 +617,11 @@ export function pickWithReasons(
           if (seed?.year && t.year) s += Math.max(0, 1 - Math.abs(t.year - seed.year) / 15);
           if (posLogBpm[p] !== null && hasBpm(t)) {
             const oct = posLogBpm[p] - Math.log2(t.bpm);
-            const gap = Math.abs(oct - Math.round(oct));
-            if (gap < 0.15) s += tempoWeight * (1 - gap / 0.15);
+            s += tempoFit(Math.abs(oct - Math.round(oct)));
           }
           if (hasSound(t)) {
             if (posHardness[p] !== null) {
-              const dh = Math.abs(wg * t.grit + wp * t.punch + wd * t.density - posHardness[p]);
-              if (dh < 35) s += 3.0 * (1 - dh / 35);
+              s += hardnessFit(Math.abs(wg * t.grit + wp * t.punch + wd * t.density - posHardness[p]));
             } else if (refSound) {
               s += soundWeight * Math.max(0, 1 - soundDist(t, refSound, wg, wp, wd) / 0.45);
             }
@@ -610,8 +647,11 @@ export function pickWithReasons(
       }
       if (!chosen) break;
       used.add(chosen.id);
-      picked.push({ id: chosen.id, why: reasonForPos(chosen, posHardness[p], curveDir ? prevBpm : posBpm[p]) });
+      const back = soundGoesBack(chosen, p);
+      picked.push({ id: chosen.id, why: reasonForPos(chosen, posHardness[p], curveDir ? prevBpm : posBpm[p], back) });
       prevBpm = hasBpm(chosen) ? chosen.bpm : null;
+      climbBpm = prevBpm ?? climbBpm;
+      if (hasSound(chosen)) climb = [chosen, ...climb].slice(0, 2);
       artists.push(artistOf(chosen));
     }
     return picked;
