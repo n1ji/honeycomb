@@ -57,7 +57,7 @@ export function deactivate() {}
 - `http.request(url, { method, headers, body })`: the plugin's only way to the internet, and only to the manifest's `hosts`. Pass an object as `body` to send a form.
 - `settings` (plain strings; `get` answers straight away) and `secrets` (tokens, kept in the system keychain, not in `library.db`), both private to the plugin.
 - `openUrl()` and `waitForRedirect(port, path)` for OAuth: open the provider's sign-in page with `redirect_uri=http://127.0.0.1:<port><path>`, and `waitForRedirect` resolves with the redirect's query parameters.
-- `ui`: sidebar entries, a section under Settings → Plugins, dialogs, buttons, `h()` for building the interface, toasts, a text prompt, `copyText()`.
+- `ui`: sidebar entries (also shown as buttons in the top bar in Listening mode), a section under Settings → Plugins, dialogs, buttons, `h()` for building the interface, toasts, a text prompt, `copyText()`.
 
 Almost everything returns a promise, because each call is a message to Honeycomb.
 

@@ -209,7 +209,7 @@ export interface PluginContext {
    */
   waitForRedirect(port: number, path: string, timeoutSecs?: number): Promise<URLSearchParams>;
   ui: {
-    /** An entry in the sidebar's Plugins group. */
+    /** An entry in the sidebar's Plugins group, and a button in the top bar in Listening mode. */
     addSidebarItem(item: { label: string; icon?: string; onClick: () => void }): SidebarItem;
     /** An action in the track right-click menu. `single: true` shows it only when one track is selected. */
     addTrackMenuItem(item: { label: string; single?: boolean; onClick: (trackIds: number[]) => void }): TrackMenuItem;

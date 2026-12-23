@@ -1,5 +1,5 @@
 import { api, artUrl, Playlist, Track } from "../api";
-import { pluginTrackMenuItems } from "../plugins";
+import { onSidebarItems, pluginTrackMenuItems, sidebarItems } from "../plugins";
 import { artistOf, collator, store } from "../store";
 import { $, fmtTime, fmtTotal, h, heart } from "../util";
 import { addToPlaylist, canEdit, newPlaylist, offlineItems, run, setLoved, shuffled } from "./actions";
@@ -46,6 +46,19 @@ export function mountListening() {
   const search = h("input", { id: "listen-search", type: "search", class: "ln-search", placeholder: "Search", spellcheck: "false", autocomplete: "off" });
   const tabs = h("nav", { class: "ln-tabs" });
   const libsBtn = h("button", { class: "icon-btn", title: "Show or hide libraries", onclick: (e: Event) => openLibrariesMenu(e.currentTarget as HTMLElement) }, "⧉");
+  const pluginBtns = h("div", { class: "ln-plugins" });
+  onSidebarItems(() =>
+    pluginBtns.replaceChildren(
+      ...sidebarItems.map((it) =>
+        h(
+          "button",
+          { class: "icon-btn", title: it.label, onclick: () => it.onClick() },
+          h("span", { class: "ic" }, it.icon),
+          it.badge ? h("span", { class: "ln-plugin-badge" }, it.badge) : null,
+        ),
+      ),
+    ),
+  );
   root.append(
     h(
       "header",
@@ -55,6 +68,7 @@ export function mountListening() {
       status,
       search,
       libsBtn,
+      pluginBtns,
       h(
         "button",
         {

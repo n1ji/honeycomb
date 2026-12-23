@@ -2520,6 +2520,10 @@ input[type="color"]::-webkit-color-swatch {
   margin-left: 6px;
 }
 
+.ln-plugins {
+  display: contents;
+}
+
 .ln-tabs {
   display: flex;
   align-self: stretch;
@@ -3166,7 +3170,8 @@ input[type="color"]::-webkit-color-swatch {
 }
 
 @media (max-width: 900px) {
-  .ln-bar .label {
+  .ln-bar .label,
+  .ln-plugin-badge {
     display: none;
   }
   .ln-bar .brand {
