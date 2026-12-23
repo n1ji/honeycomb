@@ -1432,6 +1432,29 @@ test("100k-track performance smoke test with per-position targets completes unde
   assert.ok(ms < 250, `100k targeted pick took ${ms.toFixed(1)} ms (budget < 250 ms)`);
 });
 
+test("the same song saved twice comes up once, in every mode", () => {
+  const at = (h) => ({ grit: h, punch: h, density: h, bpm: 142 });
+  const lib = [
+    song(1, { ...at(80), title: "Start", duration: 200 }),
+    song(2, { ...at(83), title: "Funky Beat", artist: "A", duration: 205, loved: true, rating: 10 }),
+    song(3, { ...at(83), title: "FUNKY BEAT!", artist: "B", duration: 205.6, loved: true, rating: 10 }),
+    song(4, { ...at(83), title: "Funky Beat", artist: "C", duration: 260 }),
+    song(5, { ...at(84), title: "Start", artist: "D", duration: 201, loved: true, rating: 10 }),
+    song(6, { ...at(84), title: "Other", artist: "E", duration: 205 }),
+  ];
+  const targets = [83, 84, 85].map((hardness) => ({ hardness, bpm: 142 }));
+  for (const extra of [{}, { targets, direction: "up", baseHardness: 80 }, { seedId: 1, queue: [], moreLikeThis: true }]) {
+    const ids = pick(lib, { ...options, queue: [1], count: 3, ...extra });
+    assert.equal(ids.filter((id) => id === 2 || id === 3).length, 1, `${ids}`);
+    assert.ok(ids.includes(4) && ids.includes(6), "another length is another song");
+    assert.ok(!ids.includes(5), "a copy of a queued song");
+  }
+  // A tiny library may still repeat itself rather than run dry.
+  const two = [song(1, { title: "Same", duration: 100 }), song(2, { title: "Same", duration: 100 })];
+  assert.deepEqual(pick(two, { ...options, queue: [1], count: 1 }), [2]);
+  assert.deepEqual(pick(two, { ...options, queue: [1], count: 1, targets, direction: "up", baseHardness: 50 }), [2]);
+});
+
 test("a direction doesn't step back, jump ahead, or lose its punch, even for a matching genre", () => {
   const near = { genre: "Breakcore", loved: true, rating: 10 };
   const from = song(1, { genre: "Breakcore", grit: 78, punch: 31, density: 85, bpm: 133 });

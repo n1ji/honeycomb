@@ -4,6 +4,8 @@
 
 const HALF_DAY = 12 * 3600;
 const ARTIST_GAP = 4;
+const COPY_WINDOW = 200;
+const COPY_SECONDS = 2;
 const REF_WEIGHTS = [0.5, 0.3, 0.2];
 const DIRECTION_CHANGE = 0.35;
 const EPS = 1e-9;
@@ -154,6 +156,26 @@ const averageBpm = (entries) => {
 
 const artistOf = (t) => (t.albumArtist || t.artist || "").toLowerCase();
 const albumKey = (t) => `${t.album}\u0000${t.albumArtist || t.artist || ""}`;
+const titleKey = (t) => {
+  const title = (t.title || "").toLowerCase();
+  return title.replace(/[^\p{L}\p{N}]+/gu, "") || title.trim();
+};
+
+/** Remembers songs to spot the same one saved again under another album or artist. */
+const copySpotter = () => {
+  /** @type {Map<string, number[]>} */
+  const seen = new Map();
+  return {
+    add(t) {
+      const key = titleKey(t);
+      if (!key || !Number.isFinite(t.duration)) return;
+      if (seen.has(key)) seen.get(key).push(t.duration);
+      else seen.set(key, [t.duration]);
+    },
+    has: (t) => Number.isFinite(t.duration) && !!seen.get(titleKey(t))?.some((d) => Math.abs(d - t.duration) <= COPY_SECONDS),
+  };
+};
+
 const isLiked = (t) => !!(t.loved || t.rating >= 8);
 
 /** Keep the `k` highest-scoring `{ t, s }` entries using a min-heap (O(N log K)). */
@@ -274,6 +296,8 @@ export function pickWithReasons(
   const needGenres = wanted.size > 0 || seedGenres.size > 0;
 
   const queued = new Set(queue);
+  const recentIds = new Set(queue.slice(-COPY_WINDOW));
+  const copies = copySpotter();
   /** @type {Track[]} */
   const allowed = [];
   /** @type {Track[]} */
@@ -283,6 +307,7 @@ export function pickWithReasons(
 
   for (let i = 0; i < tracks.length; i++) {
     const t = tracks[i];
+    if (recentIds.has(t.id)) copies.add(t);
     if (lovedOnly && !t.loved) continue;
     let gs = null;
     if (needGenres && t.genre) {
@@ -596,7 +621,7 @@ export function pickWithReasons(
         const t = ranked[j].t;
         if (used.has(t.id)) continue;
         const a = artistOf(t);
-        if (a && near.includes(a)) continue;
+        if ((a && near.includes(a)) || copies.has(t)) continue;
         fallback ??= t;
         if (!offCourse(t, p)) {
           chosen = t;
@@ -610,7 +635,7 @@ export function pickWithReasons(
           const t = pool[i];
           if (used.has(t.id)) continue;
           const a = artistOf(t);
-          if (a && near.includes(a)) continue;
+          if ((a && near.includes(a)) || copies.has(t)) continue;
           let s = 0;
           if (seedGenreMatches.has(t.id)) s += 2;
           if (seed && a === seedArtist) s += 0.5;
@@ -638,15 +663,12 @@ export function pickWithReasons(
         }
       }
       if (!chosen) {
-        for (let j = 0; j < ranked.length; j++) {
-          if (!used.has(ranked[j].t.id)) {
-            chosen = ranked[j].t;
-            break;
-          }
-        }
+        const left = ranked.map((r) => r.t).filter((t) => !used.has(t.id));
+        chosen = left.find((t) => !copies.has(t)) ?? left.find((t) => !near.includes(artistOf(t))) ?? left[0];
       }
       if (!chosen) break;
       used.add(chosen.id);
+      copies.add(chosen);
       const back = soundGoesBack(chosen, p);
       picked.push({ id: chosen.id, why: reasonForPos(chosen, posHardness[p], curveDir ? prevBpm : posBpm[p], back) });
       prevBpm = hasBpm(chosen) ? chosen.bpm : null;
@@ -679,8 +701,12 @@ export function pickWithReasons(
     const picked = [];
     while (picked.length < count && ranked.length) {
       const near = artists.slice(-ARTIST_GAP);
-      const at = ranked.findIndex(({ t }) => !artistOf(t) || !near.includes(artistOf(t)));
+      const apart = ({ t }) => !artistOf(t) || !near.includes(artistOf(t));
+      let at = ranked.findIndex((r) => apart(r) && !copies.has(r.t));
+      if (at < 0) at = ranked.findIndex((r) => !copies.has(r.t));
+      if (at < 0) at = ranked.findIndex(apart);
       const [{ t }] = ranked.splice(Math.max(at, 0), 1);
+      copies.add(t);
       picked.push({ id: t.id, why: reasonFor(t) });
       artists.push(artistOf(t));
     }
