@@ -121,6 +121,17 @@ fn parse_stamp(tag: &str) -> Option<f64> {
     (min >= 0.0 && (0.0..60.0).contains(&sec)).then_some(min * 60.0 + sec)
 }
 
+/// A whole-line LRC label like `[ar:Artist]`, which some servers pass on as a lyric line.
+fn is_label(line: &str) -> bool {
+    const KEYS: [&str; 13] = ["ti", "ar", "al", "au", "lr", "by", "offset", "re", "tool", "ve", "length", "la", "id"];
+    line.trim()
+        .trim_start_matches('\u{feff}')
+        .strip_prefix('[')
+        .and_then(|l| l.strip_suffix(']'))
+        .and_then(|l| l.split_once(':'))
+        .is_some_and(|(key, _)| KEYS.iter().any(|k| key.trim().eq_ignore_ascii_case(k)))
+}
+
 fn sidecar(path: &Path) -> Option<String> {
     let lrc = path.with_extension("lrc");
     let raw = std::fs::read(lrc).ok()?;
@@ -230,6 +241,7 @@ fn from_server(raw: crate::subsonic::SongLyrics) -> Option<Lyrics> {
     match raw {
         crate::subsonic::SongLyrics::Text(text) => Lyrics::from_text("server", &text),
         crate::subsonic::SongLyrics::Structured { synced, offset, mut lines } => {
+            lines.retain(|l| !is_label(&l.value));
             if synced {
                 if lines.iter().all(|l| l.start.is_some()) {
                     lines.sort_by(|a, b| a.start.unwrap().total_cmp(&b.start.unwrap()));
@@ -405,6 +417,34 @@ mod tests {
         let got: Vec<(f64, &str)> = l.lines.iter().map(|x| (x.time.unwrap(), x.text.as_str())).collect();
         assert_eq!(got, [(0.0, "Early"), (4.5, "Middle"), (12.0, "First")]);
         assert_eq!(cached(&conn, track.id).unwrap(), None);
+    }
+
+    #[test]
+    fn server_lyrics_leave_out_lrc_labels() {
+        use crate::subsonic::{LyricLine, SongLyrics};
+        let song = |synced, lines: &[(Option<f64>, &str)]| {
+            let lines = lines.iter().map(|&(start, v)| LyricLine { start, value: v.into() }).collect();
+            from_server(SongLyrics::Structured { synced, offset: 0.0, lines })
+        };
+        let texts = |l: Lyrics| l.lines.into_iter().map(|x| x.text).collect::<Vec<_>>();
+
+        let plain = [
+            (None, "[ti:Song]"),
+            (None, "[ar:Ann; Bo]"),
+            (None, " [By: Someone] "),
+            (None, ""),
+            (None, "[Chorus]"),
+            (None, "[Verse 1: Ann]"),
+            (None, "La la"),
+            (None, "[by:me] sung line"),
+        ];
+        assert_eq!(texts(song(false, &plain).unwrap()), ["[Chorus]", "[Verse 1: Ann]", "La la", "[by:me] sung line"]);
+
+        let timed = song(true, &[(None, "[ti:Song]"), (Some(0.0), "[ar:Ann]"), (Some(2000.0), "La la")]).unwrap();
+        assert!(timed.synced);
+        assert_eq!((timed.lines[0].time, timed.lines.len()), (Some(2.0), 1));
+
+        assert_eq!(song(false, &[(None, "[ti:Song]"), (None, "[ar:Ann]")]), None);
     }
 
     #[test]
