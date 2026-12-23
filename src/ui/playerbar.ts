@@ -1,13 +1,13 @@
 import { api, artUrl, Repeat, Track } from "../api";
 import { queueNoteTooltip } from "../queuenotes";
 import { store } from "../store";
-import { $, fmtTime, h, heart, stars } from "../util";
+import { $, fmtTime, h, heart } from "../util";
 import { saveSetting } from "./layout";
 import { openArtViewer } from "./artviewer";
 import { openPlayerBarCustomizer } from "./customize";
 import { icon, setIcon } from "./icons";
 import { mountLyrics } from "./lyrics";
-import { playPause, run, setLoved } from "./actions";
+import { playPause, ratingStars, run, setLoved } from "./actions";
 import { revealPlaying } from "./tracklist";
 import { openMenu } from "./menu";
 import { mode, nowView } from "./mode";
@@ -272,7 +272,7 @@ export function mountNowPlaying() {
         h("div", { class: "np-title" }, t.title),
         h("div", { class: "np-artist" }, t.artist),
         h("div", { class: "np-album" }, [t.album, t.year].filter(Boolean).join(" · ")),
-        h("div", { class: "np-marks" }, stars(t.rating, "np-rating"), loveButton(t)),
+        h("div", { class: "np-marks" }, ratingStars(t, "np-rating"), loveButton(t)),
         h(
           "div",
           { class: "np-tech muted" },

@@ -1,8 +1,8 @@
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, Playlist } from "../api";
+import { api, Track, Playlist } from "../api";
 import { store } from "../store";
-import { starsText, toast } from "../util";
+import { stars, starsText, toast } from "../util";
 import { promptText } from "./dialogs";
 import { MenuItem, openMenu, SEP } from "./menu";
 import { listenView, mode } from "./mode";
@@ -198,6 +198,22 @@ export async function ignoreInboxTracks(ids: number[]) {
   const removed = await api.ignoreInboxTracks(ids);
   await store.removeTracks(removed);
   toast(`Removed ${removed.length} track${removed.length === 1 ? "" : "s"}; rescans will skip ${removed.length === 1 ? "it" : "them"}`);
+}
+
+/** Stars that rate a track when clicked. Clicking the current rating clears it. */
+export function ratingStars(t: Track, cls: string): HTMLElement {
+  const el = stars(t.rating, cls);
+  el.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    const star = target.dataset.star;
+    if (!star) return;
+    // Server songs keep whole stars; files take halves from a star's left side.
+    const box = target.getBoundingClientRect();
+    const half = !store.remote.has(t.id) && e.clientX < box.left + box.width / 2;
+    const picked = Number(star) * 2 - (half ? 1 : 0);
+    run(() => setRating([t.id], picked === t.rating ? 0 : picked));
+  });
+  return el;
 }
 
 export async function setRating(ids: number[], rating: number) {

@@ -2,8 +2,8 @@ import { api, artUrl, Track } from "../api";
 import { pluginTrackMenuItems } from "../plugins";
 import { queueNoteTooltip } from "../queuenotes";
 import { store } from "../store";
-import { fmtTime, h, heart, stars } from "../util";
-import { run, setLoved, setRating } from "./actions";
+import { fmtTime, h, heart } from "../util";
+import { ratingStars, run, setLoved } from "./actions";
 import { saveSetting } from "./layout";
 import { mountLyrics } from "./lyrics";
 import { openMenu, SEP } from "./menu";
@@ -74,16 +74,7 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
     } else {
       const link = (text: string, fn: () => void) =>
         h("span", { class: "ln-link", onclick: () => { close(); fn(); } }, text);
-      const rating = stars(t.rating, "np-rating ln-now-stars");
-      rating.addEventListener("click", (e) => {
-        const star = (e.target as HTMLElement).dataset.star;
-        if (!star) return;
-        // Server songs keep whole stars; files take halves from a star's left side.
-        const box = (e.target as HTMLElement).getBoundingClientRect();
-        const half = !store.remote.has(t.id) && (e as MouseEvent).clientX < box.left + box.width / 2;
-        const picked = Number(star) * 2 - (half ? 1 : 0);
-        run(() => setRating([t.id], picked === t.rating ? 0 : picked));
-      });
+      const rating = ratingStars(t, "np-rating ln-now-stars");
       const love = heart(t.loved, "np-heart ln-now-heart");
       love.addEventListener("click", () => run(() => setLoved([t.id], !t.loved)));
       meta.replaceChildren(
