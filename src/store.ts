@@ -1,5 +1,6 @@
 import { api, Playlist, QueueState, RemoteQueue, RemoteState, Server, setQueueActionHook, Signal, Tick, Track } from "./api";
 import { QueueNote, QueueNoteStore } from "./queuenotes";
+import { matcher } from "./search";
 import { artistOf, collator } from "./track";
 
 export { artistOf, collator };
@@ -283,12 +284,9 @@ class Store {
 
     const q = this.search.trim().toLowerCase();
     if (q) {
-      const words = q.split(/\s+/);
+      const has = matcher(q);
       const hay = this.sortCache().searchText;
-      rows = rows.filter((r) => {
-        const text = hay.get(r.t.id) ?? "";
-        return words.every((w) => text.includes(w));
-      });
+      rows = rows.filter((r) => has(hay.get(r.t.id) ?? ""));
     }
 
     if (this.sort) {

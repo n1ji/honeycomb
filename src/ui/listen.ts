@@ -1,5 +1,6 @@
 import { api, artUrl, Playlist, Track } from "../api";
 import { onSidebarItems, pluginTrackMenuItems, sidebarItems } from "../plugins";
+import { bestFirst, matcher } from "../search";
 import { artistOf, collator, store } from "../store";
 import { $, fmtTime, fmtTotal, h, heart } from "../util";
 import { addToPlaylist, canEdit, newPlaylist, offlineItems, run, setLoved, shuffled } from "./actions";
@@ -196,15 +197,14 @@ export function mountListening() {
     const lib = library();
     const key = `${query}\u0000${store.libraryVersion}\u0000${store.settings.hiddenLibraries ?? ""}\u0000${store.playlists.length}`;
     if (found?.key === key) return found;
-    const words = query.split(/\s+/);
-    const has = (text: string) => words.every((w) => text.includes(w));
+    const has = matcher(query);
     const text = store.sortCache().searchText;
     found = {
       key,
-      albums: lib.albums.filter((a) => has((a.text ??= `${a.title} ${a.artist}`.toLowerCase()))),
-      artists: lib.artists.filter((a) => has(a.name.toLowerCase())),
-      playlists: store.playlists.filter((p) => has(p.name.toLowerCase())),
-      songs: lib.songs.filter((id) => has(text.get(id) ?? "")),
+      albums: bestFirst(lib.albums.filter((a) => has((a.text ??= `${a.title} ${a.artist}`.toLowerCase()))), query, (a) => a.title),
+      artists: bestFirst(lib.artists.filter((a) => has(a.name.toLowerCase())), query, (a) => a.name),
+      playlists: bestFirst(store.playlists.filter((p) => has(p.name.toLowerCase())), query, (p) => p.name),
+      songs: bestFirst(lib.songs.filter((id) => has(text.get(id) ?? "")), query, (id) => store.tracks.get(id)?.title ?? ""),
     };
     return found;
   }
