@@ -232,7 +232,7 @@ mod tests {
         mirror::migrate(&conn).unwrap();
         let source = mirror::add_source(&conn, &url, user, pass).unwrap();
         let pulled = mirror::pull(&mirror::client(&conn, source).unwrap(), &|_| {}).unwrap();
-        mirror::apply(&mut conn, source, &pulled).unwrap();
+        mirror::apply(&mut conn, source, &pulled, 0).unwrap();
         let slice = dir.join("slice.mp3");
         for job in jobs(&conn).unwrap() {
             assert!(job.file.is_none());

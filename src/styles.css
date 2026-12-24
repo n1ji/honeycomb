@@ -2419,6 +2419,11 @@ input[type="color"]::-webkit-color-swatch {
   min-width: 0;
 }
 
+.server-lines .btn {
+  align-self: flex-start;
+  margin: 4px 0;
+}
+
 .server-info {
   font-size: 0.85em;
   white-space: normal !important;

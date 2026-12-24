@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::mirror::{self, RemoveReport, SourceRow};
+use crate::player::Cmd;
 use crate::{AppState, CmdResult, db, err};
 
 static SYNCING: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(Default::default);
@@ -49,13 +50,14 @@ pub async fn server_add(app: AppHandle, url: String, username: String, password:
     })
     .await
     .map_err(err)??;
-    spawn_sync(app, id, false);
+    spawn_sync(app, id, false, 0);
     Ok(id)
 }
 
+/// `agreed`: how many missing songs the user said can go. False if it's already syncing.
 #[tauri::command]
-pub fn server_sync(app: AppHandle, id: i64) {
-    spawn_sync(app, id, false);
+pub fn server_sync(app: AppHandle, id: i64, agreed: usize) -> bool {
+    spawn_sync(app, id, false, agreed)
 }
 
 /// Forget a server. With `keep`, its offline copies move to
@@ -108,9 +110,9 @@ pub fn remote_unpin(app: AppHandle, state: State<AppState>, ids: Vec<i64>) -> Cm
     Ok(())
 }
 
-fn spawn_sync(app: AppHandle, id: i64, quiet: bool) {
+fn spawn_sync(app: AppHandle, id: i64, quiet: bool, agreed: usize) -> bool {
     if !SYNCING.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {
-        return;
+        return false;
     }
     std::thread::spawn(move || {
         let ev = |songs, done, error: Option<String>, report| {
@@ -126,7 +128,10 @@ fn spawn_sync(app: AppHandle, id: i64, quiet: bool) {
             let client = mirror::client(&conn, id)?;
             let pulled = mirror::pull(&client, &|n| ev(n, false, None, None))?;
             let before = mirror::fingerprint(&conn, id)?;
-            let report = mirror::apply(&mut conn, id, &pulled)?;
+            let mut report = mirror::apply(&mut conn, id, &pulled, agreed)?;
+            if !report.renamed.is_empty() {
+                app.state::<AppState>().player.send(Cmd::Paths(std::mem::take(&mut report.renamed)));
+            }
             let changed = report.added + report.removed > 0 || mirror::fingerprint(&conn, id)? != before;
             Ok((report, conn, changed))
         })();
@@ -155,6 +160,7 @@ fn spawn_sync(app: AppHandle, id: i64, quiet: bool) {
             }
         }
     });
+    true
 }
 
 /// Sends waiting changes and downloads offline copies, when poked and once a minute.
@@ -166,7 +172,7 @@ pub fn spawn_worker(app: AppHandle) {
             if pulled.is_none_or(|t| t.elapsed() >= PULL_EVERY) {
                 pulled = Some(std::time::Instant::now());
                 for s in mirror::sources(&conn).unwrap_or_default() {
-                    spawn_sync(app.clone(), s.id, true);
+                    spawn_sync(app.clone(), s.id, true, 0);
                 }
             }
             match mirror::flush(&conn) {

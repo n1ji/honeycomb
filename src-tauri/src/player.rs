@@ -9,7 +9,7 @@
 //! writes them into the same buffer straight after it, leaving markers where
 //! each one starts.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -122,6 +122,8 @@ pub enum Cmd {
     /// Move the items at these indices so they sit together before index `to`
     /// (counted in the queue as it was; the length moves them to the end).
     Move(Vec<usize>, usize),
+    /// New paths for songs that may be queued, by track id.
+    Paths(HashMap<i64, String>),
     Clear,
     Emit,
 }
@@ -395,7 +397,7 @@ impl<R: Runtime> Engine<R> {
         self.poll();
         match cmd {
             // These carry on skipping, or replace the song anyway.
-            Cmd::Next | Cmd::Prev | Cmd::Volume(_) | Cmd::Eq(_) | Cmd::Emit | Cmd::Enqueue(..) | Cmd::Load(..) | Cmd::LoadAt(..) | Cmd::Closing(_) | Cmd::Jump(_) | Cmd::Clear => {}
+            Cmd::Next | Cmd::Prev | Cmd::Volume(_) | Cmd::Eq(_) | Cmd::Emit | Cmd::Enqueue(..) | Cmd::Load(..) | Cmd::LoadAt(..) | Cmd::Closing(_) | Cmd::Jump(_) | Cmd::Paths(_) | Cmd::Clear => {}
             _ => self.land(),
         }
         let was_playing = self.active && !self.paused;
@@ -602,6 +604,14 @@ impl<R: Runtime> Engine<R> {
                 move_items(&mut self.queue, &idxs, to);
                 self.current = current_uid.and_then(|u| self.queue.iter().position(|q| q.uid == u));
                 queue_changed = true;
+            }
+            Cmd::Paths(paths) => {
+                for q in self.queue.iter_mut().chain(self.unshuffled.iter_mut().flatten()) {
+                    if let Some(p) = paths.get(&q.track_id) {
+                        q.path.clone_from(p);
+                    }
+                }
+                self.sent_plan = None;
             }
             Cmd::Clear => {
                 self.note_ending("stopped");
@@ -1518,6 +1528,19 @@ mod tests {
         rig.wait("player-queue", 2.0, "the full state", |q| q.get("trackIds").is_some());
     }
 
+    #[test]
+    fn queued_songs_follow_their_new_path() {
+        let dir = std::env::temp_dir().join(format!("hc-newpath-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rig = Rig::new(&dir);
+        rig.send(Cmd::Enqueue(vec![item(1, &dir.join("a.flac"), 60.0), item(2, &dir.join("old.flac"), 60.0)], false));
+        rig.send(Cmd::Shuffle(true));
+        rig.send(Cmd::Paths(HashMap::from([(2, dir.join("new.flac").to_string_lossy().into_owned())])));
+        rig.send(Cmd::Shuffle(false));
+        rig.send(Cmd::Jump(1));
+        rig.wait("player-error", 3.0, "the new path to be opened", |e| e.as_str().is_some_and(|m| m.contains("new.flac")));
+    }
+
     /// With the drive gone, playback stops after a few missing songs instead
     /// of trying (and reporting) every one in the queue.
     #[test]
@@ -1730,7 +1753,7 @@ mod tests {
         let id = crate::mirror::add_source(&conn, &url, "honeycomb", "honeycomb-test").unwrap();
         let client = crate::mirror::client(&conn, id).unwrap();
         let pulled = crate::mirror::pull(&client, &|_| {}).unwrap();
-        crate::mirror::apply(&mut conn, id, &pulled).unwrap();
+        crate::mirror::apply(&mut conn, id, &pulled, 0).unwrap();
         let mut suite: Vec<_> = db::all_tracks(&conn).unwrap().into_iter().filter(|t| t.album == "Continuous Suite").collect();
         suite.sort_by_key(|t| t.track_no);
         let items: Vec<QItem> = suite.iter().map(|t| QItem { uid: 0, track_id: t.id, path: t.path.clone(), duration: t.duration, rg: t.rg }).collect();

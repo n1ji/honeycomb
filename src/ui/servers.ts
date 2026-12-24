@@ -1,7 +1,8 @@
 // Servers (Navidrome and other OpenSubsonic servers) in Settings → Library:
 // their rows next to the folders, adding one, and how they stream.
+import { listen } from "@tauri-apps/api/event";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
-import { api, Server } from "../api";
+import { api, Server, ServerSync } from "../api";
 import { store } from "../store";
 import { fmtDate, h, toast } from "../util";
 import { run } from "./actions";
@@ -20,6 +21,24 @@ export async function serverRows(refresh: () => Promise<void>): Promise<HTMLElem
     ].filter(Boolean);
     const lines = [h("span", { title: s.url }, `${s.name} · ${s.url}`), h("span", { class: "muted server-info" }, `${info.join(" · ")} · keeps your ratings, plays and playlists`)];
     if (s.error) lines.push(h("span", { class: "server-error" }, s.error));
+    if (s.missing) {
+      const missing = s.missing.toLocaleString();
+      const remove = async () => {
+        const ok = await ask(
+          `Remove ${missing} songs from your library? Their listening history and places in your playlists go too, and that can't be undone. Nothing changes on the server.`,
+          { title: "Remove missing songs", kind: "warning", okLabel: "Remove them", cancelLabel: "Keep them" },
+        );
+        if (ok) await sync(s, refresh, s.missing);
+      };
+      lines.push(
+        h(
+          "span",
+          { class: "server-error" },
+          `The server no longer lists ${missing} of these songs. It may still be scanning, or one of its drives isn't connected, so Honeycomb kept them. Removed them yourself?`,
+        ),
+        button("Remove them here too…", () => run(remove)),
+      );
+    }
     if (scrobblingOn()) {
       lines.push(
         h(
@@ -36,16 +55,37 @@ export async function serverRows(refresh: () => Promise<void>): Promise<HTMLElem
       h(
         "div",
         { class: "row" },
-        button("Sync", () =>
-          run(async () => {
-            await api.serverSync(s.id);
-            toast(`Syncing ${s.name}…`);
-          }),
-        ),
+        button("Sync", () => run(() => sync(s, refresh))),
         button("Disconnect", () => run(async () => (await disconnect(s)) && (await refresh()))),
       ),
     );
   });
+}
+
+/** Sync, then redraw the rows. `agreed`: how many missing songs the user said can go. */
+async function sync(s: Server, refresh: () => Promise<void>, agreed = 0) {
+  let stop = () => {};
+  stop = await listen<ServerSync>("server-sync", (e) => {
+    if (e.payload.id !== s.id || !e.payload.done) return;
+    stop();
+    run(refresh);
+  });
+  const started = await api.serverSync(s.id, agreed);
+  toast(started ? `Syncing ${s.name}…` : `${s.name} is already syncing. Try again in a moment.`);
+}
+
+/** Servers whose missing songs were already mentioned. */
+const told = new Set<number>();
+
+/** Say it once when a sync just found that a server lost lots of songs. */
+export async function tellMissing() {
+  for (const s of await api.servers()) {
+    if (!s.missing) told.delete(s.id);
+    else if (!told.has(s.id) && Date.now() / 1000 - (s.lastSync ?? 0) < 60) {
+      told.add(s.id);
+      toast(`${s.name} no longer lists ${s.missing.toLocaleString()} of its songs. Honeycomb kept them: see Settings → Library.`, true);
+    }
+  }
 }
 
 function scrobblingOn(): boolean {

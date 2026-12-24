@@ -568,6 +568,18 @@ fn value_as_u64(v: Option<Value>) -> u64 {
     }
 }
 
+/// The server doesn't know the song or playlist it was asked about.
+#[derive(Debug)]
+pub struct NotFound(String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
+
 fn finish(endpoint: &str, resp: std::result::Result<ureq::Response, ureq::Error>) -> Result<Value> {
     let resp = match resp {
         Ok(resp) => resp,
@@ -582,10 +594,12 @@ fn finish(endpoint: &str, resp: std::result::Result<ureq::Response, ureq::Error>
         let e = inner.get("error");
         let code = e.and_then(|e| e.get("code")).and_then(Value::as_i64).unwrap_or(0);
         let msg = e.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("unknown error");
-        bail!(match code {
-            40 | 41 | 44 => "The server didn't accept the username or password".to_string(),
-            _ => format!("The server refused {endpoint}: {msg}"),
-        });
+        let refused = format!("The server refused {endpoint}: {msg}");
+        match code {
+            40 | 41 | 44 => bail!("The server didn't accept the username or password"),
+            70 => return Err(NotFound(refused).into()),
+            _ => bail!(refused),
+        }
     }
     Ok(inner)
 }

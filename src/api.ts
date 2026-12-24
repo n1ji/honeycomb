@@ -52,6 +52,8 @@ export interface Server {
   pinned: number;
   /** Changes not sent to the server yet. */
   waiting: number;
+  /** Songs it stopped listing, kept because there were so many. */
+  missing: number;
 }
 
 /** `remote`: on the server only; `downloading`/`pinned`: an offline copy on its way or kept; `local-only`: kept, gone from the server. */
@@ -406,7 +408,7 @@ export const api = {
   servers: () => invoke<Server[]>("servers"),
   serverAdd: (url: string, username: string, password: string, certPath?: string, certPassword?: string) =>
     invoke<number>("server_add", { url, username, password, certPath: certPath || null, certPassword: certPassword || null }),
-  serverSync: (id: number) => invoke<void>("server_sync", { id }),
+  serverSync: (id: number, agreed = 0) => invoke<boolean>("server_sync", { id, agreed }),
   serverRemove: (id: number, keep: boolean) => invoke<{ kept: number; deleted: number; folder: string | null }>("server_remove", { id, keep }),
   remoteStates: () => invoke<{ ids: number[]; states: RemoteState[] }>("remote_states"),
   /** Keep songs on this computer; with `albums`, their whole albums, including songs added later. */

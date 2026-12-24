@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::models::{Track, now_secs};
 use crate::stream::{self, Opened};
-use crate::subsonic::{Auth, Client, Playlist, Song, parse_time};
+use crate::subsonic::{Auth, Client, NotFound, Playlist, Song, parse_time};
 use crate::{db, secrets};
 
 pub const SCHEME: &str = "subsonic://";
@@ -76,6 +76,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     )?;
     if conn.prepare("SELECT readonly FROM remote_playlists LIMIT 0").is_err() {
         conn.execute("ALTER TABLE remote_playlists ADD COLUMN readonly INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if conn.prepare("SELECT missing FROM sources LIMIT 0").is_err() {
+        conn.execute("ALTER TABLE sources ADD COLUMN missing INTEGER NOT NULL DEFAULT 0", [])?;
     }
     Ok(())
 }
@@ -166,6 +169,8 @@ pub struct SourceRow {
     pub tracks: i64,
     pub pinned: i64,
     pub waiting: i64,
+    /// Songs the server stopped listing that were kept, because there were so many.
+    pub missing: i64,
 }
 
 pub fn sources(conn: &Connection) -> Result<Vec<SourceRow>> {
@@ -173,7 +178,7 @@ pub fn sources(conn: &Connection) -> Result<Vec<SourceRow>> {
         "SELECT s.id, s.name, s.url, s.username, s.server, s.version, s.last_sync, s.error,
             (SELECT COUNT(*) FROM remote_tracks r WHERE r.source_id = s.id),
             (SELECT COUNT(*) FROM remote_tracks r WHERE r.source_id = s.id AND r.state IN ('pinned', 'local-only')),
-            (SELECT COUNT(*) FROM remote_outbox o WHERE o.source_id = s.id)
+            (SELECT COUNT(*) FROM remote_outbox o WHERE o.source_id = s.id), s.missing
          FROM sources s ORDER BY s.id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -189,6 +194,7 @@ pub fn sources(conn: &Connection) -> Result<Vec<SourceRow>> {
             tracks: r.get(8)?,
             pinned: r.get(9)?,
             waiting: r.get(10)?,
+            missing: r.get(11)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -423,6 +429,10 @@ pub struct SyncReport {
     pub removed: usize,
     pub tracks: usize,
     pub playlists: usize,
+    pub missing: usize,
+    /// New paths of songs whose id changed, by track id.
+    #[serde(skip)]
+    pub renamed: HashMap<i64, String>,
 }
 
 /// A hash of a server's songs and linked playlists as stored here, to tell whether a sync changed anything.
@@ -512,10 +522,56 @@ fn to_track(source: i64, s: &Song) -> Track {
     }
 }
 
-pub fn apply(conn: &mut Connection, source: i64, pulled: &Pulled) -> Result<SyncReport> {
+/// More songs gone at once than people usually delete: the server is probably
+/// still scanning, or can't reach one of its drives.
+fn too_many_gone(gone: usize, had: usize) -> bool {
+    (gone > 10 && gone * 2 > had) || (gone > 50 && gone * 10 > had)
+}
+
+/// Songs the server now lists under another id: (track id, old id, the song).
+/// Songs that look the same are paired only if there are as many as before.
+fn renamed<'a>(
+    conn: &Connection,
+    source: i64,
+    known: &HashMap<String, (i64, String)>,
+    songs: &'a [Song],
+) -> Result<Vec<(i64, String, &'a Song)>> {
+    let listed: HashSet<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+    let mut gone: Vec<(i64, &String)> = known.iter().filter(|(rid, _)| !listed.contains(rid.as_str())).map(|(rid, (id, _))| (*id, rid)).collect();
+    if gone.is_empty() {
+        return Ok(Vec::new());
+    }
+    gone.sort();
+    let key = |t: Track| (t.title, t.artist, t.album, t.disc_no, t.track_no, t.duration.round() as i64);
+    let mut new: HashMap<_, Vec<&Song>> = HashMap::new();
+    let mut counted = HashSet::new();
+    for s in songs.iter().filter(|s| !known.contains_key(&s.id)) {
+        if counted.insert(&s.id) {
+            new.entry(key(to_track(source, s))).or_default().push(s);
+        }
+    }
+    let mut old: HashMap<_, Vec<i64>> = HashMap::new();
+    for t in db::tracks_by_ids(conn, &gone.iter().map(|g| g.0).collect::<Vec<_>>())? {
+        let id = t.id;
+        old.entry(key(t)).or_default().push(id);
+    }
+    let old_ids: HashMap<i64, &String> = gone.into_iter().collect();
+    let mut pairs = Vec::new();
+    for (k, ids) in old {
+        if let Some(songs) = new.get(&k).filter(|n| n.len() == ids.len()) {
+            pairs.extend(ids.iter().zip(songs).map(|(id, s)| (*id, old_ids[id].clone(), *s)));
+        }
+    }
+    Ok(pairs)
+}
+
+/// Bring the library in line with what the server sent. If too many songs are
+/// missing from it, they and the playlists stay as they were, until the user
+/// has `agreed` to lose that many.
+pub fn apply(conn: &mut Connection, source: i64, pulled: &Pulled, agreed: usize) -> Result<SyncReport> {
     let tx = conn.transaction()?;
     let mut report = SyncReport::default();
-    let known: HashMap<String, (i64, String)> = {
+    let mut known: HashMap<String, (i64, String)> = {
         let mut stmt = tx.prepare("SELECT remote_id, track_id, state FROM remote_tracks WHERE source_id = ?1")?;
         let rows = stmt.query_map([source], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
         rows.collect::<rusqlite::Result<_>>()?
@@ -524,6 +580,26 @@ pub fn apply(conn: &mut Connection, source: i64, pulled: &Pulled) -> Result<Sync
     // nothing; taking that at its word would empty playlists.
     if pulled.songs.is_empty() && !known.is_empty() {
         bail!("The server sent no songs, so its songs were kept. Try again once it has finished scanning.");
+    }
+    for (id, old, s) in renamed(&tx, source, &known, &pulled.songs)? {
+        let path = path_for(source, &s.id);
+        tx.execute("UPDATE tracks SET path = ?2 WHERE id = ?1", params![id, path])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO remote_pins (source_id, album_id)
+             SELECT p.source_id, ?2 FROM remote_tracks r
+             JOIN remote_pins p ON p.source_id = r.source_id AND p.album_id = r.album_id
+             WHERE r.track_id = ?1 AND ?2 IS NOT NULL",
+            params![id, s.album_id],
+        )?;
+        tx.execute("UPDATE remote_tracks SET remote_id = ?2 WHERE track_id = ?1", params![id, s.id])?;
+        tx.execute(
+            "UPDATE remote_outbox SET target = ?3 WHERE source_id = ?1 AND target = ?2 AND kind IN ('play', 'love', 'rating')",
+            params![source, old, s.id],
+        )?;
+        if let Some(row) = known.remove(&old) {
+            known.insert(s.id.clone(), row);
+        }
+        report.renamed.insert(id, path);
     }
     // Changes still on their way to the server win over what it just said.
     let waiting: HashMap<(String, String), i64> = {
@@ -574,25 +650,30 @@ pub fn apply(conn: &mut Connection, source: i64, pulled: &Pulled) -> Result<Sync
             ids.insert(s.id.clone(), id);
         }
     }
-    for (rid, (track_id, state)) in &known {
-        if seen.contains(rid) {
-            continue;
-        }
-        if state == "pinned" || state == "local-only" {
+    let (offline, gone): (Vec<_>, Vec<_>) =
+        known.iter().filter(|(rid, _)| !seen.contains(*rid)).map(|(_, row)| row).partition(|(_, state)| state == "pinned" || state == "local-only");
+    if gone.len() > agreed && too_many_gone(gone.len(), known.len()) {
+        report.missing = gone.len();
+    } else {
+        for (track_id, _) in offline {
             tx.execute("UPDATE remote_tracks SET state = 'local-only' WHERE track_id = ?1", [track_id])?;
-        } else {
-            tx.execute("DELETE FROM tracks WHERE id = ?1", [track_id])?;
-            report.removed += 1;
         }
+        for (track_id, _) in &gone {
+            tx.execute("DELETE FROM tracks WHERE id = ?1", [track_id])?;
+        }
+        report.removed = gone.len();
+        report.playlists = apply_playlists(&tx, source, &pulled.playlists, &ids, &waiting)?;
     }
-    report.playlists = apply_playlists(&tx, source, &pulled.playlists, &ids, &waiting)?;
     tx.execute(
         "UPDATE remote_tracks SET state = 'downloading'
          WHERE source_id = ?1 AND state = 'remote'
            AND album_id IN (SELECT album_id FROM remote_pins WHERE source_id = ?1)",
         [source],
     )?;
-    tx.execute("UPDATE sources SET last_sync = ?2, error = NULL WHERE id = ?1", params![source, now_secs()])?;
+    tx.execute(
+        "UPDATE sources SET last_sync = ?2, error = NULL, missing = ?3 WHERE id = ?1",
+        params![source, now_secs(), report.missing as i64],
+    )?;
     tx.commit()?;
     report.tracks = seen.len();
     Ok(report)
@@ -842,6 +923,8 @@ struct Waiting {
     kind: String,
     target: String,
     value: i64,
+    /// The next sync may still find its song: it has a new id, or is missing.
+    unsure: bool,
 }
 
 #[derive(Debug, Default)]
@@ -850,15 +933,21 @@ pub struct Flushed {
     pub refused: Vec<String>,
 }
 
-/// Send what's waiting, oldest first. A change the server refuses is dropped;
-/// one that couldn't be sent stops that server's queue until next time.
+/// Send what's waiting, oldest first. A change the server refuses is dropped,
+/// unless it's for a song the next sync may still find; one that couldn't be
+/// sent stops that server's queue until next time.
 pub fn flush(conn: &Connection) -> Result<Flushed> {
     // The worker and syncs both flush; two at once would send each change twice.
     static FLUSHING: Mutex<()> = Mutex::new(());
     let _one = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Vec<Waiting> = {
-        let mut stmt = conn.prepare("SELECT id, source_id, kind, target, value FROM remote_outbox ORDER BY id")?;
-        let rows = stmt.query_map([], |r| Ok(Waiting { id: r.get(0)?, source: r.get(1)?, kind: r.get(2)?, target: r.get(3)?, value: r.get(4)? }))?;
+        let mut stmt = conn.prepare(
+            "SELECT o.id, o.source_id, o.kind, o.target, o.value, o.at > COALESCE(s.last_sync, 0) OR s.missing > 0
+             FROM remote_outbox o JOIN sources s ON s.id = o.source_id ORDER BY o.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Waiting { id: r.get(0)?, source: r.get(1)?, kind: r.get(2)?, target: r.get(3)?, value: r.get(4)?, unsure: r.get(5)? })
+        })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut out = Flushed::default();
@@ -874,6 +963,7 @@ pub fn flush(conn: &Connection) -> Result<Flushed> {
                 set_error(conn, w.source, None)?;
                 out.sent += 1;
             }
+            Err(e) if w.unsure && e.is::<NotFound>() => {}
             Err(e) if e.to_string().starts_with("The server refused") => {
                 let msg = e.to_string();
                 eprintln!("mirror: dropping {} {}: {msg}", w.kind, w.target);
@@ -1451,8 +1541,8 @@ mod tests {
         a.display_album_artist = Some("Various Artists".into());
         a.bit_depth = Some(0);
         a.created = Some("2026-11-09T09:18:38+02:00".into());
-        let r = apply(&mut conn, 1, &pulled(vec![a, song("b", "Two", "Al")])).unwrap();
-        assert_eq!(r, SyncReport { added: 2, removed: 0, tracks: 2, playlists: 0 });
+        let r = apply(&mut conn, 1, &pulled(vec![a, song("b", "Two", "Al")]), 0).unwrap();
+        assert_eq!(r, SyncReport { added: 2, tracks: 2, ..Default::default() });
         let t = track(&conn, "a").unwrap();
         assert_eq!((t.title.as_str(), t.rating, t.loved, t.play_count, t.track_no), ("One", 8, true, 7, Some(3)));
         assert_eq!((t.album_artist.as_str(), t.format.as_str(), t.bit_depth, t.date_added), ("Various Artists", "FLAC", None, 1794208718));
@@ -1463,18 +1553,18 @@ mod tests {
     #[test]
     fn a_new_sync_keeps_ids_and_drops_what_the_server_lost() {
         let mut conn = library();
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al"), song("c", "Three", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al"), song("c", "Three", "Al")]), 0).unwrap();
         let a = track(&conn, "a").unwrap().id;
         let c = track(&conn, "c").unwrap().id;
         conn.execute("UPDATE remote_tracks SET state = 'pinned', file = '/x/c.flac' WHERE track_id = ?1", [c]).unwrap();
-        let r = apply(&mut conn, 1, &pulled(vec![song("a", "One (Remastered)", "Al")])).unwrap();
+        let r = apply(&mut conn, 1, &pulled(vec![song("a", "One (Remastered)", "Al")]), 0).unwrap();
         assert_eq!((r.added, r.removed), (0, 1));
         let t = track(&conn, "a").unwrap();
         assert_eq!((t.id, t.title.as_str()), (a, "One (Remastered)"));
         assert!(track(&conn, "b").is_none());
         let st: String = conn.query_row("SELECT state FROM remote_tracks WHERE track_id = ?1", [c], |r| r.get(0)).unwrap();
         assert_eq!(st, "local-only", "an offline copy outlives the server's");
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("c", "Three", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("c", "Three", "Al")]), 0).unwrap();
         let st: String = conn.query_row("SELECT state FROM remote_tracks WHERE track_id = ?1", [c], |r| r.get(0)).unwrap();
         assert_eq!(st, "pinned");
     }
@@ -1482,7 +1572,7 @@ mod tests {
     #[test]
     fn changes_still_waiting_win_over_the_pull() {
         let mut conn = library();
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")]), 0).unwrap();
         let id = track(&conn, "a").unwrap().id;
         queue_rating(&conn, &[id], 7).unwrap();
         conn.execute("UPDATE tracks SET loved = 1 WHERE id = ?1", [id]).unwrap();
@@ -1491,7 +1581,7 @@ mod tests {
         note_play(&conn, id, 200).unwrap();
         let mut a = song("a", "One", "Al");
         a.play_count = Some(5);
-        apply(&mut conn, 1, &pulled(vec![a])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![a]), 0).unwrap();
         let t = track(&conn, "a").unwrap();
         assert_eq!((t.rating, t.loved, t.play_count), (8, true, 7), "3.5 stars rounds up to 4");
     }
@@ -1506,7 +1596,7 @@ mod tests {
         db::migrate(&conn).unwrap();
         migrate(&conn).unwrap();
         conn.execute("INSERT INTO sources (id, name, url, username) VALUES (1, 'Test', 'http://x', 'u')", []).unwrap();
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")]), 0).unwrap();
         crate::scanner::scan(&db_path, &|_| {}).unwrap();
         assert!(track(&conn, "a").is_some());
     }
@@ -1514,9 +1604,122 @@ mod tests {
     #[test]
     fn an_empty_answer_keeps_the_songs() {
         let mut conn = library();
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")])).unwrap();
-        assert!(apply(&mut conn, 1, &pulled(vec![])).is_err());
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")]), 0).unwrap();
+        assert!(apply(&mut conn, 1, &pulled(vec![]), 0).is_err());
         assert!(track(&conn, "a").is_some() && track(&conn, "b").is_some());
+    }
+
+    fn listened(conn: &Connection, track_id: i64) {
+        conn.execute(
+            "INSERT INTO listens (id, track_id, started_at, ended_at, position, duration, heard, reason)
+             VALUES (?1, ?1, 1, 2, 100, 100, 100, 'finished')",
+            [track_id],
+        )
+        .unwrap();
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn many_missing_songs_stay_until_someone_agrees() {
+        let mut conn = library();
+        let songs = |n: usize| -> Vec<Song> { (0..n).map(|i| song(&format!("s{i}"), &format!("Song {i}"), "Al")).collect() };
+        let answer = |songs: Vec<Song>| {
+            let entry = songs.iter().filter(|s| s.id == "s1" || s.id == "s30").cloned().collect();
+            Pulled { songs, playlists: vec![Playlist { id: "p".into(), name: "Mix".into(), entry, ..Default::default() }] }
+        };
+        apply(&mut conn, 1, &answer(songs(40)), 0).unwrap();
+        listened(&conn, track(&conn, "s30").unwrap().id);
+
+        let mut short = songs(10);
+        short[0].title = "Renamed".into();
+        short.push(song("new", "New", "B"));
+        let r = apply(&mut conn, 1, &answer(short.clone()), 0).unwrap();
+        assert_eq!((r.added, r.removed, r.missing), (1, 0, 30));
+        assert_eq!(track(&conn, "s0").unwrap().title, "Renamed", "the rest still syncs");
+        assert_eq!((count(&conn, "listens"), count(&conn, "playlist_tracks")), (1, 2));
+        assert_eq!(sources(&conn).unwrap()[0].missing, 30);
+
+        assert_eq!(apply(&mut conn, 1, &answer(short.clone()), 29).unwrap().missing, 30, "more than agreed to");
+        apply(&mut conn, 1, &answer(songs(40)), 0).unwrap();
+        assert_eq!(sources(&conn).unwrap()[0].missing, 0, "they came back");
+
+        let r = apply(&mut conn, 1, &answer(songs(10)), 30).unwrap();
+        assert_eq!((r.removed, r.missing), (30, 0));
+        assert_eq!((count(&conn, "tracks"), count(&conn, "listens"), count(&conn, "playlist_tracks")), (10, 0, 1));
+    }
+
+    #[test]
+    fn an_album_taken_off_the_server_goes_without_asking() {
+        assert!(!too_many_gone(10, 12) && !too_many_gone(20, 40) && !too_many_gone(50, 400) && !too_many_gone(700, 7133));
+        assert!(too_many_gone(21, 40) && too_many_gone(51, 400) && too_many_gone(714, 7133));
+    }
+
+    #[test]
+    fn songs_with_new_ids_keep_their_place() {
+        let mut conn = library();
+        let twin = |id: &str| song(id, "Twin", "Al");
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al"), twin("c"), twin("d"), song("e", "Five", "Al")]), 0).unwrap();
+        let id = |conn: &Connection, rid: &str| track(conn, rid).map(|t| t.id);
+        let before: Vec<_> = ["a", "b", "c", "d"].iter().map(|r| id(&conn, r)).collect();
+        let (a, b) = (before[0].unwrap(), before[1].unwrap());
+        listened(&conn, a);
+        conn.execute("INSERT INTO analysis (track_id, version, mtime, bpm) VALUES (?1, 1, 0, 120)", [a]).unwrap();
+        conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Mine', 'manual', 0)", []).unwrap();
+        db::set_playlist_track_ids(&mut conn, 5, &[b, a]).unwrap();
+        pin(&conn, &[a], true).unwrap();
+        conn.execute("UPDATE remote_tracks SET state = 'pinned', file = '/x/a.flac' WHERE track_id = ?1", [a]).unwrap();
+        queue_love(&conn, &[b], true).unwrap();
+        conn.execute("UPDATE tracks SET loved = 1 WHERE id = ?1", [b]).unwrap();
+
+        let mut other = song("E", "Five", "Al");
+        other.duration = Some(180.0);
+        let mut songs = vec![song("A", "One", "Al"), song("B", "Two", "Al"), twin("C"), twin("D"), other];
+        songs.iter_mut().for_each(|s| s.album_id = Some("al-new".into()));
+        let r = apply(&mut conn, 1, &pulled(songs), 0).unwrap();
+        assert_eq!((r.added, r.removed), (1, 1), "a different song isn't taken for the old one");
+        assert_eq!((r.renamed.len(), r.renamed[&a].as_str()), (4, "subsonic://1/A"));
+        assert_eq!(["A", "B", "C", "D"].iter().map(|r| id(&conn, r)).collect::<Vec<_>>(), before);
+        assert!(["a", "b", "c", "d", "e"].iter().all(|r| id(&conn, r).is_none()));
+        assert_eq!((count(&conn, "listens"), count(&conn, "analysis")), (1, 1));
+        assert_eq!(db::manual_playlist_track_ids(&conn, 5).unwrap(), [b, a]);
+        let (state, file): (String, String) =
+            conn.query_row("SELECT state, file FROM remote_tracks WHERE track_id = ?1", [a], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((state.as_str(), file.as_str()), ("pinned", "/x/a.flac"));
+        let state: String = conn.query_row("SELECT state FROM remote_tracks WHERE remote_id = 'E'", [], |r| r.get(0)).unwrap();
+        assert_eq!(state, "downloading", "the album is still kept offline");
+        assert!(track(&conn, "B").unwrap().loved, "a heart that hasn't been sent yet stays");
+        let target: String = conn.query_row("SELECT target FROM remote_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(target, "B");
+    }
+
+    #[test]
+    fn a_change_waits_for_a_song_the_next_sync_may_find() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let (url, log) = fake(Arc::new(|_, q| match q["id"][0].as_str() {
+            "A" => (200, ok("")),
+            _ => (200, r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#.into()),
+        }));
+        conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")]), 0).unwrap();
+        conn.execute("UPDATE sources SET last_sync = last_sync - 60", []).unwrap();
+        queue_love(&conn, &[track(&conn, "a").unwrap().id, track(&conn, "b").unwrap().id], true).unwrap();
+        let f = flush(&conn).unwrap();
+        assert_eq!((f.sent, f.refused.len(), count(&conn, "remote_outbox")), (0, 0, 2));
+
+        apply(&mut conn, 1, &pulled(vec![song("A", "One", "Al")]), 0).unwrap();
+        conn.execute("UPDATE sources SET missing = 20", []).unwrap();
+        assert_eq!(flush(&conn).unwrap().sent, 1);
+        assert_eq!(log.lock().unwrap().iter().filter(|(ep, q)| ep == "star" && q["id"] == ["A"]).count(), 1);
+        assert_eq!(count(&conn, "remote_outbox"), 1, "its song may come back with the missing ones");
+        conn.execute("UPDATE sources SET missing = 0", []).unwrap();
+        assert_eq!(flush(&conn).unwrap().refused, ["The server refused a change to a song: Not found."]);
+        assert_eq!(count(&conn, "remote_outbox"), 0);
     }
 
     #[test]
@@ -1532,7 +1735,7 @@ mod tests {
         conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
         secrets::set(&conn, &secret_key(1), "pw").unwrap();
         forget_client(1);
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")]), 0).unwrap();
         conn.execute("UPDATE remote_tracks SET state = 'downloading'", []).unwrap();
         assert!(download_next(&conn).unwrap().is_some());
         assert!(download_next(&conn).unwrap().is_some());
@@ -1552,7 +1755,7 @@ mod tests {
         conn.execute("INSERT INTO settings (key, value) VALUES ('serverOffline', 'opus-128')", []).unwrap();
         secrets::set(&conn, &secret_key(1), "pw").unwrap();
         forget_client(1);
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")]), 0).unwrap();
         conn.execute("UPDATE remote_tracks SET state = 'downloading'", []).unwrap();
         download_next(&conn).unwrap();
         let log = log.lock().unwrap();
@@ -1578,7 +1781,7 @@ mod tests {
         conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
         secrets::set(&conn, &secret_key(1), "pw").unwrap();
         forget_client(1);
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")]), 0).unwrap();
         let (a, b) = (track(&conn, "a").unwrap().id, track(&conn, "b").unwrap().id);
         note_play(&conn, a, 1000).unwrap();
         queue_love(&conn, &[a], true).unwrap();
@@ -1616,12 +1819,12 @@ mod tests {
         let p = Playlist { id: "p1".into(), name: "Road".into(), entry: vec![song("b", "Two", "Al"), song("a", "One", "Al")], ..Default::default() };
         let mut pl = pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")]);
         pl.playlists = vec![p];
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let local: i64 = conn.query_row("SELECT playlist_id FROM remote_playlists WHERE remote_id = 'p1'", [], |r| r.get(0)).unwrap();
         let ids = db::manual_playlist_track_ids(&conn, local).unwrap();
         assert_eq!(ids, [track(&conn, "b").unwrap().id, track(&conn, "a").unwrap().id]);
         pl.playlists.clear();
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         assert!(db::playlist(&conn, local).unwrap().is_none());
     }
 
@@ -1648,7 +1851,7 @@ mod tests {
         }));
         let c = Client::new(&url, "u", Auth::Password("pw".into()));
         let mut pl = pull(&c, &|_| {}).unwrap();
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let ro = |conn: &Connection, name: &str| db::playlists(conn).unwrap().into_iter().find(|p| p.name == name).unwrap().readonly;
         assert!(ro(&conn, "FromList"));
         assert!(ro(&conn, "FromDetail"));
@@ -1658,7 +1861,7 @@ mod tests {
         pl.playlists[0].readonly = Some(false);
         pl.playlists[1].readonly = None;
         pl.playlists[2].readonly = Some(true);
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         assert!(!ro(&conn, "FromList"));
         assert!(!ro(&conn, "FromDetail"));
         assert!(ro(&conn, "Editable"));
@@ -1711,34 +1914,34 @@ mod tests {
             entry: vec![song("a", "One", "Al"), song("b", "Two", "Al")],
             ..Default::default()
         }];
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let f1 = fingerprint(&conn, 1).unwrap();
 
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         assert_eq!(fingerprint(&conn, 1).unwrap(), f1);
 
         pl.playlists[0].entry = vec![song("b", "Two", "Al"), song("a", "One", "Al")];
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let f_order = fingerprint(&conn, 1).unwrap();
         assert_ne!(f_order, f1);
 
         pl.playlists[0].entry = vec![song("a", "One", "Al")];
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let f_songs = fingerprint(&conn, 1).unwrap();
         assert_ne!(f_songs, f_order);
 
         pl.playlists[0].name = "Trip".into();
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let f_name = fingerprint(&conn, 1).unwrap();
         assert_ne!(f_name, f_songs);
 
         pl.playlists[0].readonly = Some(true);
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let f_ro = fingerprint(&conn, 1).unwrap();
         assert_ne!(f_ro, f_name);
 
         pl.playlists[0].readonly = Some(false);
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         assert_eq!(fingerprint(&conn, 1).unwrap(), f_name);
     }
 
@@ -1780,7 +1983,7 @@ mod tests {
         };
         let mut pl = pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al"), song("c", "Three", "Al")]);
         pl.playlists = vec![p];
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         let local_pl: i64 = conn.query_row("SELECT playlist_id FROM remote_playlists WHERE remote_id = 'p1'", [], |r| r.get(0)).unwrap();
         let (a, b, c) = (track(&conn, "a").unwrap().id, track(&conn, "b").unwrap().id, track(&conn, "c").unwrap().id);
         let local_song = db::upsert_track(&conn, &Track { path: "/music/mine.flac".into(), title: "Mine".into(), ..Default::default() }).unwrap();
@@ -1788,7 +1991,7 @@ mod tests {
 
         // The server removes song "b"; the local song stays right after "a".
         pl.playlists[0].entry = vec![song("a", "One", "Al"), song("c", "Three", "Al")];
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         assert_eq!(db::manual_playlist_track_ids(&conn, local_pl).unwrap(), [a, local_song, c]);
         let positions: Vec<i64> = conn
             .prepare("SELECT position FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position")
@@ -1800,7 +2003,7 @@ mod tests {
         assert_eq!(positions, [0, 1, 2]);
 
         // Applying the same pull again keeps the exact same list.
-        apply(&mut conn, 1, &pl).unwrap();
+        apply(&mut conn, 1, &pl, 0).unwrap();
         assert_eq!(db::manual_playlist_track_ids(&conn, local_pl).unwrap(), [a, local_song, c]);
     }
 
@@ -1817,7 +2020,7 @@ mod tests {
         conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
         secrets::set(&conn, &secret_key(1), "pw").unwrap();
         forget_client(1);
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")]), 0).unwrap();
         let a = track(&conn, "a").unwrap().id;
         conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Shared', 'manual', 0)", []).unwrap();
         db::set_playlist_track_ids(&mut conn, 5, &[a]).unwrap();
@@ -1860,7 +2063,7 @@ mod tests {
         assert!(client(&conn, 1).unwrap().form_post);
 
         let rids: Vec<String> = (0..250).map(|i| format!("s{i}")).collect();
-        apply(&mut conn, 1, &pulled(rids.iter().map(|id| song(id, id, "Al")).collect())).unwrap();
+        apply(&mut conn, 1, &pulled(rids.iter().map(|id| song(id, id, "Al")).collect()), 0).unwrap();
         let tids: Vec<i64> = rids.iter().map(|id| track(&conn, id).unwrap().id).collect();
         conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Big', 'manual', 0)", []).unwrap();
         db::set_playlist_track_ids(&mut conn, 5, &tids).unwrap();
@@ -1919,7 +2122,7 @@ mod tests {
         forget_client(1);
 
         let rids: Vec<String> = (0..450).map(|i| format!("s{i}")).collect();
-        apply(&mut conn, 1, &pulled(rids.iter().map(|id| song(id, id, "Al")).collect())).unwrap();
+        apply(&mut conn, 1, &pulled(rids.iter().map(|id| song(id, id, "Al")).collect()), 0).unwrap();
         let tids: Vec<i64> = rids.iter().map(|id| track(&conn, id).unwrap().id).collect();
         conn.execute("INSERT INTO playlists (id, name, kind, created) VALUES (5, 'Huge', 'manual', 0)", []).unwrap();
         db::set_playlist_track_ids(&mut conn, 5, &tids).unwrap();
@@ -1962,11 +2165,11 @@ mod tests {
     #[test]
     fn pinned_albums_take_in_new_songs() {
         let mut conn = library();
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("x", "Other", "B")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("x", "Other", "B")]), 0).unwrap();
         let a = track(&conn, "a").unwrap().id;
         pin(&conn, &[a], true).unwrap();
         conn.execute("UPDATE remote_tracks SET state = 'pinned' WHERE track_id = ?1", [a]).unwrap();
-        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("n", "New", "Al"), song("x", "Other", "B")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("n", "New", "Al"), song("x", "Other", "B")]), 0).unwrap();
         let st = |rid: &str| -> String {
             conn.query_row("SELECT state FROM remote_tracks WHERE remote_id = ?1", [rid], |r| r.get(0)).unwrap()
         };
@@ -1981,7 +2184,7 @@ mod tests {
         let mut conn = library();
         let mut a = song("a", "One/Two", "Al");
         a.track = Some(1);
-        apply(&mut conn, 1, &pulled(vec![a, song("b", "Two", "Al")])).unwrap();
+        apply(&mut conn, 1, &pulled(vec![a, song("b", "Two", "Al")]), 0).unwrap();
         let id = track(&conn, "a").unwrap().id;
         let file = base.join("a.flac");
         fs::write(&file, b"audio").unwrap();
@@ -2034,7 +2237,7 @@ mod tests {
         let client = client(&conn, id).unwrap();
         let t = std::time::Instant::now();
         let pulled = pull(&client, &|_| {}).unwrap();
-        let r = apply(&mut conn, id, &pulled).unwrap();
+        let r = apply(&mut conn, id, &pulled, 0).unwrap();
         println!("synced {} songs, {} playlists in {:?}", r.tracks, r.playlists, t.elapsed());
         assert!(r.tracks >= 15);
         let tracks = db::all_tracks(&conn).unwrap();
@@ -2111,10 +2314,10 @@ mod tests {
         let t = std::time::Instant::now();
         let pulled = pull(&c, &|_| {}).unwrap();
         let fetched = t.elapsed();
-        let r = apply(&mut conn, id, &pulled).unwrap();
+        let r = apply(&mut conn, id, &pulled, 0).unwrap();
         let first = t.elapsed() - fetched;
         let t = std::time::Instant::now();
-        apply(&mut conn, id, &pulled).unwrap();
+        apply(&mut conn, id, &pulled, 0).unwrap();
         let again = t.elapsed();
         let t = std::time::Instant::now();
         let (ids, _) = states(&conn).unwrap();

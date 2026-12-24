@@ -11,6 +11,7 @@ import { applyLayout, mountSplitters } from "./ui/layout";
 import { mountListening } from "./ui/listen";
 import { applyMode, mode, toggleMode } from "./ui/mode";
 import { checkRemoteQueue, mountRemoteQueueFocus } from "./ui/queueoffer";
+import { tellMissing } from "./ui/servers";
 import { applyTheme, openSettings } from "./ui/settings";
 import { needsSetup, openSetup } from "./ui/setup";
 import { mountSidebar } from "./ui/sidebar";
@@ -135,6 +136,7 @@ async function main() {
   await listen("remote-states", () => run(() => store.loadRemote()));
   await listen<ServerSync>("server-sync", (e) => {
     const { songs, done, error, quiet } = e.payload;
+    if (done && !error) run(tellMissing);
     if (quiet) return;
     setStatus(done ? "" : `Syncing server… ${songs.toLocaleString()} songs`);
     if (error) toast(`Server sync failed: ${error}`, true);
@@ -153,6 +155,7 @@ async function main() {
   await api.cmd("emit");
   mountRemoteQueueFocus();
   void checkRemoteQueue();
+  run(tellMissing);
   await loadPlugins();
   void api.uiReady(store.tracks.size, pluginFailures());
   if (await perfEnabled()) void runBenchmark(mainStart, loaded);
