@@ -32,6 +32,18 @@ export function $(sel: string): HTMLElement {
   return el;
 }
 
+let segmenter: Intl.Segmenter | undefined;
+
+/** The first letter or whole emoji of a name, for tiles without a cover. */
+export function initial(name: string): string {
+  const s = name.trim();
+  if (!s) return "♫";
+  if (!Intl.Segmenter) return [...s][0].toUpperCase();
+  segmenter ??= new Intl.Segmenter();
+  for (const { segment } of segmenter.segment(s)) return segment.toUpperCase();
+  return "♫";
+}
+
 export function fmtTime(secs: number): string {
   if (!isFinite(secs) || secs < 0) secs = 0;
   const s = Math.floor(secs % 60);

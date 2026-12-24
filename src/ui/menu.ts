@@ -22,6 +22,7 @@ window.addEventListener("mousedown", (e) => {
   if (current && !current.contains(e.target as Node)) closeMenu();
 });
 window.addEventListener("blur", closeMenu);
+document.addEventListener("dialog-open", closeMenu);
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeMenu();
 });

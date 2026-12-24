@@ -66,6 +66,8 @@ export function openTrackMenu(x: number, y: number, group?: number[], pick?: Syn
   // Songs on a server have no file to edit or show, and whole-star ratings (C3).
   const remote = ids.filter((id) => store.remote.has(id));
   const allRemote = remote.length === ids.length;
+  const local = ids.filter((id) => !store.remote.has(id));
+  const count = allRemote || !remote.length ? `${ids.length}` : `${local.length} of ${ids.length}`;
 
   const items: MenuItem[] = [
     { label: "Play", action: () => run(() => api.load(ids, 0)) },
@@ -94,9 +96,9 @@ export function openTrackMenu(x: number, y: number, group?: number[], pick?: Syn
       return { label: loved ? "Unlove" : "Love", action: () => run(() => setLoved(ids, !loved)) };
     })(),
     {
-      label: ids.length > 1 ? `Edit tags (${ids.length} tracks)…` : "Edit tags…",
+      label: ids.length > 1 ? `Edit tags (${count} tracks)…` : "Edit tags…",
       disabled: allRemote,
-      action: () => openTagEditor(ids.map((id) => store.tracks.get(id)!).filter((t) => !store.remote.has(t.id))),
+      action: () => openTagEditor(local.map((id) => store.tracks.get(id)!)),
     },
     {
       label: "Show in folder",

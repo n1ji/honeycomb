@@ -39,6 +39,7 @@ export function modal(title: string, opts: { wide?: boolean; onCancel?: () => vo
     if (e.target === backdrop) cancel();
   });
   window.addEventListener("keydown", onKey, true);
+  document.dispatchEvent(new Event("dialog-open"));
   document.body.append(backdrop);
   return { el: box, body, footer, close };
 }

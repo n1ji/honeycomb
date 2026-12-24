@@ -5,7 +5,10 @@ import { button, modal } from "./dialogs";
 
 type Kind = "text" | "num" | "date";
 
-const FIELDS: { key: string; label: string; kind: Kind }[] = [
+const HISTORY = "Needs listening history";
+const ANALYSIS = "Needs the Sound analysis plugin";
+
+const FIELDS: { key: string; label: string; kind: Kind; group?: string }[] = [
   { key: "title", label: "Title", kind: "text" },
   { key: "artist", label: "Artist", kind: "text" },
   { key: "albumArtist", label: "Album artist", kind: "text" },
@@ -19,17 +22,17 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "rating", label: "Rating (stars, 3.5 = ★★★½)", kind: "num" },
   { key: "loved", label: "Loved (1 = yes, 0 = no)", kind: "num" },
   { key: "playCount", label: "Play count", kind: "num" },
-  { key: "skipCount", label: "Skip count (needs listening history)", kind: "num" },
-  { key: "earlySkipCount", label: "Skipped in first 30s (needs listening history)", kind: "num" },
   { key: "duration", label: "Length (seconds)", kind: "num" },
   { key: "bitrate", label: "Bitrate (kbps)", kind: "num" },
   { key: "bitDepth", label: "Bit depth", kind: "num" },
-  { key: "bpm", label: "BPM (needs the Sound analysis plugin)", kind: "num" },
-  { key: "grit", label: "Grit, 0-100 (Sound analysis)", kind: "num" },
-  { key: "punch", label: "Punch, 0-100 (Sound analysis)", kind: "num" },
-  { key: "density", label: "Density, 0-100 (Sound analysis)", kind: "num" },
   { key: "dateAdded", label: "Date added", kind: "date" },
   { key: "lastPlayed", label: "Last played", kind: "date" },
+  { key: "skipCount", label: "Skip count", kind: "num", group: HISTORY },
+  { key: "earlySkipCount", label: "Skipped in first 30s", kind: "num", group: HISTORY },
+  { key: "bpm", label: "BPM", kind: "num", group: ANALYSIS },
+  { key: "grit", label: "Grit, 0-100", kind: "num", group: ANALYSIS },
+  { key: "punch", label: "Punch, 0-100", kind: "num", group: ANALYSIS },
+  { key: "density", label: "Density, 0-100", kind: "num", group: ANALYSIS },
 ];
 
 const OPS: Record<Kind, { key: string; label: string }[]> = {
@@ -56,9 +59,18 @@ const OPS: Record<Kind, { key: string; label: string }[]> = {
 
 const kindOf = (field: string): Kind => FIELDS.find((f) => f.key === field)?.kind ?? "text";
 
-function select(options: { key: string; label: string }[], value: string, onchange: (v: string) => void) {
+function select(options: { key: string; label: string; group?: string }[], value: string, onchange: (v: string) => void) {
   const s = h("select", { class: "input" });
-  for (const o of options) s.append(h("option", { value: o.key, selected: o.key === value }, o.label));
+  const groups = new Map<string, HTMLElement>();
+  for (const o of options) {
+    let parent: HTMLElement = s;
+    if (o.group) {
+      parent = groups.get(o.group) ?? h("optgroup", { label: o.group });
+      groups.set(o.group, parent);
+      s.append(parent);
+    }
+    parent.append(h("option", { value: o.key, selected: o.key === value }, o.label));
+  }
   s.addEventListener("change", () => onchange(s.value));
   return s;
 }

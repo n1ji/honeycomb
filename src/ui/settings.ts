@@ -9,54 +9,29 @@ import { openImporter } from "./importer";
 import { Mode, mode, setMode } from "./mode";
 import { pluginsSection } from "./pluginsettings";
 import { openAddServer, serverQuality, serverRows } from "./servers";
+import { customColors } from "./themelib";
 
 export const ACCENTS = ["#f5a623", "#e8590c", "#e03131", "#d6336c", "#ae3ec9", "#4c6ef5", "#1c7ed6", "#0ca678", "#74b816"];
 
-/** Relative luminance of a #rrggbb color, 0 (black) to 1 (white). */
-function luminance(hex: string): number {
-  const [r, g, b] = [1, 3, 5].map((i) => {
-    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
+/** Custom colors currently set on the page, on top of the theme's. */
+let customVars: string[] = [];
 
-/** Variables a custom background/secondary color overrides; cleared when both are unset. */
-const CUSTOM_VARS = ["--bg", "--input-bg", "--panel", "--panel-2", "--border", "--text", "--muted", "--row-alt", "--hover", "--shadow", "color-scheme"];
-
-/**
- * Apply theme, accent and custom colors from settings. Themes are CSS variable
- * sets keyed by data-theme; custom colors override them inline, and text and
- * borders follow the background's brightness so they stay readable.
- */
+/** Apply theme, accent, density and custom colors from settings. */
 export function applyTheme() {
   const root = document.documentElement;
   root.dataset.theme = store.settings.theme || "system";
   root.style.setProperty("--accent", store.settings.accent || ACCENTS[0]);
   root.dataset.density = store.settings.density || "normal";
 
-  const bg = store.settings.bgColor || "";
-  const panel = store.settings.panelColor || "";
-  for (const v of CUSTOM_VARS) root.style.removeProperty(v);
-  if (!bg && !panel) return;
-
-  const set = (k: string, v: string) => root.style.setProperty(k, v);
-  if (bg) {
-    set("--bg", bg);
-    set("--input-bg", `color-mix(in srgb, ${bg} 85%, black)`);
-  }
-  if (panel) {
-    set("--panel", panel);
-    set("--panel-2", `color-mix(in srgb, ${panel} 92%, var(--text))`);
-  }
-  const light = luminance(bg || panel) > 0.4;
-  set("--text", light ? "#1d1d20" : "#e7e7e9");
-  set("--muted", light ? "#5f6067" : "#a0a1a8");
-  set("--row-alt", light ? "rgba(0, 0, 0, 0.025)" : "rgba(255, 255, 255, 0.022)");
-  set("--hover", light ? "rgba(0, 0, 0, 0.05)" : "rgba(255, 255, 255, 0.055)");
-  set("--shadow", light ? "rgba(0, 0, 0, 0.18)" : "rgba(0, 0, 0, 0.5)");
-  set("--border", `color-mix(in srgb, var(--panel) 84%, var(--text))`);
-  set("color-scheme", light ? "light" : "dark");
+  for (const v of customVars) root.style.removeProperty(v);
+  const own = getComputedStyle(root);
+  const { vars, mixed } = customColors(store.settings.bgColor || "", store.settings.panelColor || "", {
+    bg: own.getPropertyValue("--bg").trim(),
+    panel: own.getPropertyValue("--panel").trim(),
+  });
+  customVars = Object.keys(vars);
+  for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+  root.toggleAttribute("data-mixed", mixed);
 }
 
 /** Current value of a theme color, as #rrggbb for a color input. */

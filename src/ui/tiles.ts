@@ -1,6 +1,6 @@
 import { artUrl } from "../api";
 import { store } from "../store";
-import { h } from "../util";
+import { h, initial } from "../util";
 
 /** A stable hue per name, for covers that have no artwork. */
 function hue(name: string): number {
@@ -11,7 +11,7 @@ function hue(name: string): number {
 
 /** A square (or, for artists, hexagonal) cover; without artwork it shows the name's first letter on its own tint. */
 export function cover(artId: number | null, name: string, lazy = true): HTMLElement {
-  const box = h("div", { class: "ln-cover", "data-letter": (name.trim()[0] ?? "♫").toUpperCase() });
+  const box = h("div", { class: "ln-cover", "data-letter": initial(name) });
   box.style.setProperty("--tint", `hsl(${hue(name)} 42% 52%)`);
   if (artId !== null) {
     const img = h("img", { alt: "", decoding: "async", draggable: "false" });

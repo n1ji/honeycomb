@@ -48,7 +48,7 @@ export function mountNowView(root: HTMLElement, go: NowLinks) {
     { class: "ln-now" },
     bg,
     h("button", { class: "ln-now-close", type: "button", title: "Back to the library (Esc)", onclick: () => close() }, icon("down")),
-    h("div", { class: "ln-now-main" }, h("div", { class: "ln-now-stage" }, artBox, meta), h("div", { class: "ln-now-side" }, tabs, lyricsBox, queue)),
+    h("div", { class: "ln-now-main" }, h("div", { class: "ln-now-stage" }, h("div", { class: "ln-now-cover" }, artBox), meta), h("div", { class: "ln-now-side" }, tabs, lyricsBox, queue)),
   );
   root.append(el);
 

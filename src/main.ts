@@ -41,6 +41,7 @@ async function main() {
   const mainStart = performance.now();
   store.settings = await api.getSettings();
   applyTheme();
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
   applyLayout();
   applyMode();
 

@@ -148,8 +148,8 @@ const historyStep: Step = {
       input.addEventListener("change", pick);
       return h("label", { class: "setup-choice" }, input, h("span", {}, h("strong", {}, label), h("span", { class: "muted" }, detail)));
     };
-    const yes = choice("on", "Yes, keep a listening history", "Recommended if you'd like playlists that fit your taste.");
-    const no = choice("off", "No thanks", "Smart mixes won't work without it. You can turn it on later.");
+    const yes = choice("on", "Yes, keep a listening history", "Recommended if you'd like to see what you listen to most.");
+    const no = choice("off", "No thanks", "Listening stats stays empty without it. You can turn it on later.");
     function pick() {
       const picked = (yes.querySelector("input") as HTMLInputElement).checked ? "on" : (no.querySelector("input") as HTMLInputElement).checked ? "off" : null;
       answer(
@@ -169,13 +169,13 @@ const historyStep: Step = {
       h(
         "p",
         {},
-        "Honeycomb can remember which songs you play, when, and where in a song you skipped or stopped. Later, the Smart mixes plugin uses that to make playlists from what you actually like, instead of only what's similar.",
+        "Honeycomb can remember which songs you play, when, and where in a song you skipped or stopped. Listening stats shows you the results, and smart playlists can use your skips, for example to leave out songs you keep skipping.",
       ),
       h(
         "ul",
         { class: "setup-facts" },
         h("li", {}, "It stays on this computer. It isn't sent anywhere, not to us and not to anyone else."),
-        h("li", {}, "Without it, Smart mixes won't work, since there's nothing to learn from."),
+        h("li", {}, "Without it, Listening stats stays empty and smart playlists can't see what you skip. Everything else works the same."),
         h("li", {}, "You can turn it off or clear it any time in Settings → Listening history."),
       ),
       yes,

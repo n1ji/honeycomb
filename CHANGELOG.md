@@ -20,6 +20,9 @@ and uses it as the GitHub release notes.
 - Pressing Play (or Space) with an empty queue now starts the list you're looking at, from the selected song if there is one.
 - Server playlists behave better now: syncing keeps songs that are only on your computer, very long playlists get through instead of getting stuck, and Honeycomb tells you if the server refuses a change. Playlists the server doesn't let you change now show a small lock and no longer take songs.
 - A handful of small visual fixes: song list columns line up with their headers and scroll sideways in narrow windows, long playlist menus stay on screen, color pickers and empty stars are easier to see, and the arrow that closes Now Playing in Listening mode sits in the middle of its button.
+- More visual fixes: names that start with an emoji show it on their tile instead of a "?", the cover in Now Playing stays square in short windows, the song title gets more room in the player bar when the window is narrow, and very long words wrap in the side panel and in lyrics.
+- Custom colors stay readable. With a light **Background** and a dark **Secondary** color (or the other way around), each part of the window now gets text that fits it. Before, picking just one of them could hide the text in half of the app.
+- The smart playlist editor shows every rule's full name now, and the ones that need listening history or Sound analysis sit in their own groups. And when some of the songs you right-click are on a server, **Edit tags** says how many it can edit, like "1 of 2 tracks".
 - The stars in the Now Playing panel are clickable now, so you can rate the playing song right there.
 - Search finds songs with repeated words now: typing "my my my" shows My My My instead of everything with "my" in it. In Listening mode, the closest match comes first.
 - Scrolling in Listening mode no longer stops when the library updates in the background.

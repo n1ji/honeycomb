@@ -87,7 +87,7 @@ export function openHealth() {
     return h(
       "div",
       { class: "health-issue" },
-      h("div", { class: "health-head" }, h("strong", {}, i.title), i.artist ? h("span", { class: "muted" }, ` · ${i.artist}`) : "", only ? "" : h("span", { class: "health-tag" }, CATEGORIES[i.category])),
+      h("div", { class: "health-head" }, h("span", {}, h("strong", {}, i.title), i.artist ? h("span", { class: "muted" }, ` · ${i.artist}`) : ""), only ? "" : h("span", { class: "health-tag" }, CATEGORIES[i.category])),
       h("div", {}, i.summary),
       i.details.length ? h("details", {}, h("summary", { class: "muted" }, "Details"), h("pre", {}, i.details.join("\n"))) : "",
       fixable ? h("div", { class: "muted health-fix" }, `Fix writes ${describe(i.fix!)}`) : "",

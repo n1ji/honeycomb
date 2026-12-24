@@ -135,6 +135,7 @@ export function mountQualityBadge(): HTMLElement {
     el.classList.remove("open");
     document.removeEventListener("mousedown", outside, true);
     document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("dialog-open", close);
   };
   const outside = (e: MouseEvent) => {
     if (pop && !pop.contains(e.target as Node) && !el.contains(e.target as Node)) close();
@@ -184,6 +185,7 @@ export function mountQualityBadge(): HTMLElement {
     el.classList.add("open");
     document.addEventListener("mousedown", outside, true);
     document.addEventListener("keydown", onKey, true);
+    document.addEventListener("dialog-open", close);
     renderPop();
   });
 

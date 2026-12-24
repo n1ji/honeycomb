@@ -40,7 +40,7 @@ export function openTagEditor(tracks: Track[]) {
     const input =
       f.key === "comment"
         ? h("textarea", { class: "input", rows: 2 })
-        : h("input", { type: "text", class: `input${f.short ? " short" : ""}` });
+        : h("input", { type: "text", class: `input${f.short && !multi ? " short" : ""}` });
     input.value = same ? [...values][0] : "";
     if (!same) input.placeholder = "<multiple values>";
     input.addEventListener("input", () => dirty.add(f.key));
