@@ -77,7 +77,7 @@ HONEYCOMB_SMOKE="$music" HONEYCOMB_SMOKE_REPORT="$report" HONEYCOMB_DATA_DIR="$w
   "$bin" >"$work/out.log" 2>&1 &
 pid=$!
 # Give up after 3 minutes; a hung app is a failure too.
-( sleep 180; kill "$pid" 2>/dev/null ) &
+( sleep 180; kill "$pid" ) >/dev/null 2>&1 &
 watchdog=$!
 wait "$pid" || status=$?
 kill "$watchdog" 2>/dev/null || true
