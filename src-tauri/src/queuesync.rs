@@ -86,8 +86,9 @@ pub fn prepare_save(
     let Some((source_id, _)) = mirror::remote_of(conn, cur_id)? else {
         return Ok(None);
     };
+    // A song that's gone from the server would be left out of its answer without moving the index.
     let mut stmt = conn.prepare_cached(
-        "SELECT remote_id FROM remote_tracks WHERE track_id = ?1 AND source_id = ?2",
+        "SELECT remote_id FROM remote_tracks WHERE track_id = ?1 AND source_id = ?2 AND state != 'local-only'",
     )?;
     let mut remote_ids = Vec::new();
     let mut mapped_current = None;
@@ -502,7 +503,8 @@ mod tests {
         let a1 = add_remote_track(&conn, s1, "a1", 180.0, "remote");
         let b1 = add_remote_track(&conn, s2, "b1", 190.0, "remote");
         let a2_offline = add_remote_track(&conn, s1, "a2", 210.0, "pinned");
-        let queue = [local, a1, b1, a2_offline, a1];
+        let gone = add_remote_track(&conn, s1, "gone", 210.0, "local-only");
+        let queue = [local, a1, b1, a2_offline, a1, gone];
 
         // Playing a local song saves nothing.
         assert_eq!(prepare_save(&conn, &queue, 0, 30.0).unwrap(), None);
@@ -517,6 +519,11 @@ mod tests {
         // Duplicate occurrence keeps the exact current index.
         let p = prepare_save(&conn, &queue, 4, 12.0).unwrap().unwrap();
         assert_eq!(p.current, 2);
+
+        // A song the server no longer has stays out and doesn't shift the place.
+        assert_eq!(prepare_save(&conn, &queue, 5, 12.0).unwrap(), None);
+        let p = prepare_save(&conn, &[gone, a1], 1, 12.0).unwrap().unwrap();
+        assert_eq!((p.remote_ids, p.current), (vec!["a1".to_string()], 0));
 
         // Playing server 2's song keeps only server 2's songs.
         let p = prepare_save(&conn, &queue, 2, 0.0).unwrap().unwrap();

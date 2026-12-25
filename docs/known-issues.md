@@ -20,6 +20,7 @@ From the code audit on 2026-11-10. Each item says what goes wrong in plain words
 | 12 | Risky | Nothing ran the tests automatically. | `.github/workflows/test.yml` |
 | 13 | Risky (low) | The sync manifest and playlist files could be written through a link planted on the drive. | `sync.rs`: `write_replacing` |
 | 17 | Risky | A music server that listed only part of its songs (while scanning, or with a drive missing) or gave them new ids made Honeycomb remove the old ones, with their listening history and playlist places. | `mirror.rs`: `apply`, `renamed` |
+| 19 | Risky | When songs had new ids on a music server, hearts, plays and playlist changes sent before the next sync were lost, because servers like Navidrome say ok to songs they don't know. A play whose answer got lost was counted twice. | `mirror.rs`: `send`, `ask_for` |
 
 ## Open
 
@@ -28,7 +29,7 @@ From the code audit on 2026-11-10. Each item says what goes wrong in plain words
 | 14 | Risky (Windows, exFAT and FAT drives, not tested) | Editing the tags of the song that's playing may fail on a USB stick or a network share: the decoder holds the file open, and Windows can only replace an open file on some file systems. The original file is left as it was. It works on NTFS and ReFS (tested 2026-12-14). | `meta.rs`: `save_safely` | Release the file first, or retry after the track ends. |
 | 15 | Risky (low) | Output devices that only take 24-bit, 8-bit or 64-bit samples are refused. `.mp4` videos in a music folder are scanned as songs. Changes within the same second as the last scan are missed. | `kaseki.rs`: `Output::open`, `meta.rs`: `AUDIO_EXTS`, `file_mtime` | Add the formats; check for an audio-only file; compare size too. |
 | 16 | Style | `import_m3u` repeats the importer's playlist reader without its fallback for old Windows-encoded files. `lib.rs` holds all its commands in one file. Logs go only to the terminal, so a user can't send one. `db::playlist` loads every playlist to find one. | `lib.rs`, `db.rs` | Reuse `importer::read_m3u`; split commands by area; write a log file. |
-| 18 | Risky (low) | After a music server gives its songs new ids, a playlist changed before the next sync is sent with the old ones, and the server leaves those songs out. A server that gives a song's old id to a different song moves its history along with it. | `mirror.rs`: `send`, `renamed` | Ask the server for one of the songs before replacing a playlist, and compare the tags of ids that stayed. |
+| 18 | Risky (low) | A music server that gives a song's old id to a different song moves its history along with it. Servers without `formPost` don't say if they left out songs of a playlist after the first 200. | `mirror.rs`: `renamed`, `subsonic.rs`: `save_playlist` | Compare the tags of ids that stayed; fetch a long playlist again after saving it. |
 
 ## Not found
 

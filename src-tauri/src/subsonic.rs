@@ -80,7 +80,7 @@ pub struct Playlist {
     pub id: String,
     pub name: String,
     pub owner: Option<String>,
-    pub song_count: u32,
+    pub song_count: Option<u32>,
     pub changed: Option<String>,
     pub readonly: Option<bool>,
     pub entry: Vec<Song>,
@@ -299,6 +299,10 @@ impl Client {
         self.get("getAlbum", &[("id", id)], "album")
     }
 
+    pub fn song(&self, id: &str) -> Result<Song> {
+        self.get("getSong", &[("id", id)], "song")
+    }
+
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
         #[derive(Deserialize, Default)]
         #[serde(default)]
@@ -312,13 +316,14 @@ impl Client {
         self.get("getPlaylist", &[("id", id)], "playlist")
     }
 
+    /// The playlist's id, and whether the server left songs out because it doesn't know them.
     pub fn save_playlist(
         &self,
         id: Option<&str>,
         name: &str,
         songs: &[String],
         on_id: impl FnOnce(&str) -> Result<()>,
-    ) -> Result<String> {
+    ) -> Result<(String, bool)> {
         let as_form = self.form_post && songs.len() > PLAYLIST_CHUNK;
         let (head, rest) = if as_form || songs.len() <= PLAYLIST_CHUNK {
             (songs, &[][..])
@@ -335,6 +340,7 @@ impl Client {
         } else {
             self.get("createPlaylist", &params, "playlist")?
         };
+        let short = p.song_count.is_some_and(|n| (n as usize) < head.len());
         let rid = match id {
             Some(id) => id.to_string(),
             None if !p.id.is_empty() => p.id,
@@ -358,7 +364,7 @@ impl Client {
             // createPlaylist with an id keeps the old name.
             self.call("updatePlaylist", &[("playlistId", rid.as_str()), ("name", name)])?;
         }
-        Ok(rid)
+        Ok((rid, short))
     }
 
     pub fn delete_playlist(&self, id: &str) -> Result<()> {
@@ -570,7 +576,7 @@ fn value_as_u64(v: Option<Value>) -> u64 {
 
 /// The server doesn't know the song or playlist it was asked about.
 #[derive(Debug)]
-pub struct NotFound(String);
+pub struct NotFound(pub String);
 
 impl std::fmt::Display for NotFound {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -934,7 +940,7 @@ pub(crate) mod tests {
         let mut c = Client::new(&url, "ann", Auth::Password("pw".into()));
         c.form_post = true;
         let songs: Vec<String> = (0..250).map(|i| format!("s{i}")).collect();
-        let id = c.save_playlist(None, "Big", &songs, |_| Ok(())).unwrap();
+        let (id, _) = c.save_playlist(None, "Big", &songs, |_| Ok(())).unwrap();
         assert_eq!(id, "pl-1");
         {
             let log = log.lock().unwrap();
@@ -991,7 +997,7 @@ pub(crate) mod tests {
         let mut c = Client::new(&front, "ann", Auth::Password("pw".into()));
         c.form_post = true;
         let songs: Vec<String> = (0..250).map(|i| format!("s{i}")).collect();
-        assert_eq!(c.save_playlist(None, "Big", &songs, |_| Ok(())).unwrap(), "pl-1");
+        assert_eq!(c.save_playlist(None, "Big", &songs, |_| Ok(())).unwrap().0, "pl-1");
         let log = log.lock().unwrap();
         let sent = log.last().unwrap();
         assert_eq!((sent.method.as_str(), sent.endpoint.as_str()), ("POST", "createPlaylist"));
@@ -1007,7 +1013,7 @@ pub(crate) mod tests {
         let c = Client::new(&url, "ann", Auth::Password("pw".into()));
         assert!(!c.form_post);
         let songs: Vec<String> = (0..450).map(|i| format!("s{i}")).collect();
-        let id = c.save_playlist(None, "Long", &songs, |_| Ok(())).unwrap();
+        let (id, _) = c.save_playlist(None, "Long", &songs, |_| Ok(())).unwrap();
         assert_eq!(id, "pl-2");
         {
             let log = log.lock().unwrap();

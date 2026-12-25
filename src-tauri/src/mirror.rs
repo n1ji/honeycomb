@@ -80,6 +80,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     if conn.prepare("SELECT missing FROM sources LIMIT 0").is_err() {
         conn.execute("ALTER TABLE sources ADD COLUMN missing INTEGER NOT NULL DEFAULT 0", [])?;
     }
+    if conn.prepare("SELECT waited FROM remote_outbox LIMIT 0").is_err() {
+        conn.execute("ALTER TABLE remote_outbox ADD COLUMN waited INTEGER", [])?;
+    }
     Ok(())
 }
 
@@ -925,6 +928,7 @@ struct Waiting {
     value: i64,
     /// The next sync may still find its song: it has a new id, or is missing.
     unsure: bool,
+    synced: i64,
 }
 
 #[derive(Debug, Default)]
@@ -934,19 +938,29 @@ pub struct Flushed {
 }
 
 /// Send what's waiting, oldest first. A change the server refuses is dropped,
-/// unless it's for a song the next sync may still find; one that couldn't be
-/// sent stops that server's queue until next time.
+/// unless it's for a song the next sync may still find: then it's tried again
+/// after that sync. One that couldn't be sent stops that server's queue until
+/// next time.
 pub fn flush(conn: &Connection) -> Result<Flushed> {
     // The worker and syncs both flush; two at once would send each change twice.
     static FLUSHING: Mutex<()> = Mutex::new(());
     let _one = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Vec<Waiting> = {
         let mut stmt = conn.prepare(
-            "SELECT o.id, o.source_id, o.kind, o.target, o.value, o.at > COALESCE(s.last_sync, 0) OR s.missing > 0
-             FROM remote_outbox o JOIN sources s ON s.id = o.source_id ORDER BY o.id",
+            "SELECT o.id, o.source_id, o.kind, o.target, o.value, o.at > COALESCE(s.last_sync, 0) OR s.missing > 0, COALESCE(s.last_sync, 0)
+             FROM remote_outbox o JOIN sources s ON s.id = o.source_id
+             WHERE o.waited IS NOT COALESCE(s.last_sync, 0) ORDER BY o.id",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(Waiting { id: r.get(0)?, source: r.get(1)?, kind: r.get(2)?, target: r.get(3)?, value: r.get(4)?, unsure: r.get(5)? })
+            Ok(Waiting {
+                id: r.get(0)?,
+                source: r.get(1)?,
+                kind: r.get(2)?,
+                target: r.get(3)?,
+                value: r.get(4)?,
+                unsure: r.get(5)?,
+                synced: r.get(6)?,
+            })
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -963,12 +977,17 @@ pub fn flush(conn: &Connection) -> Result<Flushed> {
                 set_error(conn, w.source, None)?;
                 out.sent += 1;
             }
-            Err(e) if w.unsure && e.is::<NotFound>() => {}
+            Err(e) if w.unsure && e.is::<NotFound>() => {
+                conn.execute("UPDATE remote_outbox SET waited = ?2 WHERE id = ?1", [w.id, w.synced])?;
+            }
             Err(e) if e.to_string().starts_with("The server refused") => {
                 let msg = e.to_string();
                 eprintln!("mirror: dropping {} {}: {msg}", w.kind, w.target);
                 conn.execute("DELETE FROM remote_outbox WHERE id = ?1", [w.id])?;
-                out.refused.push(refused_message(conn, &w, &msg));
+                // Nothing new for a song that only has its offline copy left.
+                if !(e.is::<NotFound>() && only_here(conn, &w)?) {
+                    out.refused.push(refused_message(conn, &w, &msg));
+                }
             }
             Err(e) => {
                 set_error(conn, w.source, Some(&e.to_string()))?;
@@ -977,6 +996,12 @@ pub fn flush(conn: &Connection) -> Result<Flushed> {
         }
     }
     Ok(out)
+}
+
+fn only_here(conn: &Connection, w: &Waiting) -> Result<bool> {
+    let song = matches!(w.kind.as_str(), "play" | "love" | "rating");
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM remote_tracks WHERE source_id = ?1 AND remote_id = ?2 AND state = 'local-only'")?;
+    Ok(song && stmt.exists(params![w.source, w.target])?)
 }
 
 fn refused_reason(msg: &str) -> &str {
@@ -1033,10 +1058,26 @@ fn refused_message(conn: &Connection, w: &Waiting, err: &str) -> String {
     }
 }
 
-fn send(conn: &Connection, c: &crate::subsonic::Client, w: &Waiting) -> Result<()> {
+/// Navidrome says ok to a heart or play for a song it doesn't know, so the
+/// song is asked for first. None if the server can't be asked.
+fn ask_for(c: &Client, id: &str) -> Result<Option<Song>> {
+    match c.song(id) {
+        Err(e) if !e.is::<NotFound>() && ["The server refused", "The server answered with error 4"].iter().any(|m| e.to_string().starts_with(m)) => Ok(None),
+        r => r.map(Some),
+    }
+}
+
+fn send(conn: &Connection, c: &Client, w: &Waiting) -> Result<()> {
     match w.kind.as_str() {
-        "play" => c.scrobble(&w.target, w.value),
-        "love" => c.star(&w.target, w.value != 0),
+        "play" => {
+            // The server may have it already: only its answer got lost last time.
+            let last = ask_for(c, &w.target)?.and_then(|s| parse_time(&s.played?));
+            if last == Some(w.value) { Ok(()) } else { c.scrobble(&w.target, w.value) }
+        }
+        "love" => {
+            ask_for(c, &w.target)?;
+            c.star(&w.target, w.value != 0)
+        }
         "rating" => c.set_rating(&w.target, w.value as u8),
         "playlist-delete" => c.delete_playlist(&w.target),
         "playlist" => {
@@ -1054,7 +1095,7 @@ fn send(conn: &Connection, c: &crate::subsonic::Client, w: &Waiting) -> Result<(
             };
             let linked: Option<String> =
                 conn.query_row("SELECT remote_id FROM remote_playlists WHERE playlist_id = ?1", [local], |r| r.get(0)).optional()?;
-            c.save_playlist(linked.as_deref(), &name, &songs, |rid| {
+            let (_, short) = c.save_playlist(linked.as_deref(), &name, &songs, |rid| {
                 if linked.is_none() {
                     conn.execute(
                         "INSERT OR REPLACE INTO remote_playlists (playlist_id, source_id, remote_id) VALUES (?1, ?2, ?3)",
@@ -1063,6 +1104,10 @@ fn send(conn: &Connection, c: &crate::subsonic::Client, w: &Waiting) -> Result<(
                 }
                 Ok(())
             })?;
+            // Songs with new ids are left out too, so the list goes again after the next sync.
+            if short && w.unsure {
+                return Err(NotFound("The server refused createPlaylist: it doesn't know all the songs".into()).into());
+            }
             Ok(())
         }
         k => bail!("The server refused an unknown change ({k})"),
@@ -1699,27 +1744,126 @@ mod tests {
     fn a_change_waits_for_a_song_the_next_sync_may_find() {
         let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let mut conn = library();
-        let (url, log) = fake(Arc::new(|_, q| match q["id"][0].as_str() {
-            "A" => (200, ok("")),
-            _ => (200, r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#.into()),
+        // Like Navidrome, which says ok to a heart or play for a song it doesn't know.
+        let (url, log) = fake(Arc::new(|ep, q| match ep {
+            "getSong" if q["id"][0] != "A" => (200, r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}"#.into()),
+            _ => (200, ok("")),
         }));
         conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
         secrets::set(&conn, &secret_key(1), "pw").unwrap();
         forget_client(1);
         apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al"), song("b", "Two", "Al")]), 0).unwrap();
         conn.execute("UPDATE sources SET last_sync = last_sync - 60", []).unwrap();
-        queue_love(&conn, &[track(&conn, "a").unwrap().id, track(&conn, "b").unwrap().id], true).unwrap();
+        let a = track(&conn, "a").unwrap().id;
+        queue_love(&conn, &[a, track(&conn, "b").unwrap().id], true).unwrap();
+        note_play(&conn, a, 1000).unwrap();
         let f = flush(&conn).unwrap();
-        assert_eq!((f.sent, f.refused.len(), count(&conn, "remote_outbox")), (0, 0, 2));
+        assert_eq!((f.sent, f.refused.len(), count(&conn, "remote_outbox")), (0, 0, 3));
+        flush(&conn).unwrap();
+        assert_eq!(log.lock().unwrap().iter().filter(|(ep, _)| ep == "getSong").count(), 3, "not asked again before the next sync");
 
         apply(&mut conn, 1, &pulled(vec![song("A", "One", "Al")]), 0).unwrap();
         conn.execute("UPDATE sources SET missing = 20", []).unwrap();
-        assert_eq!(flush(&conn).unwrap().sent, 1);
-        assert_eq!(log.lock().unwrap().iter().filter(|(ep, q)| ep == "star" && q["id"] == ["A"]).count(), 1);
+        assert_eq!(flush(&conn).unwrap().sent, 2);
+        let sent: Vec<_> = log.lock().unwrap().iter().filter(|(ep, _)| ep != "getSong").map(|(ep, q)| format!("{ep} {}", q["id"][0])).collect();
+        assert_eq!(sent, ["star A", "scrobble A"]);
         assert_eq!(count(&conn, "remote_outbox"), 1, "its song may come back with the missing ones");
-        conn.execute("UPDATE sources SET missing = 0", []).unwrap();
+        conn.execute("UPDATE sources SET missing = 0, last_sync = last_sync + 60", []).unwrap();
         assert_eq!(flush(&conn).unwrap().refused, ["The server refused a change to a song: Not found."]);
         assert_eq!(count(&conn, "remote_outbox"), 0);
+
+        conn.execute("UPDATE remote_tracks SET remote_id = 'gone', state = 'local-only'", []).unwrap();
+        note_play(&conn, a, 2000).unwrap();
+        let f = flush(&conn).unwrap();
+        assert_eq!((f.refused.len(), count(&conn, "remote_outbox")), (0, 0), "no message for every play of an offline copy that's left");
+    }
+
+    #[test]
+    fn a_play_the_server_already_has_isnt_counted_twice() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let counted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let c2 = counted.clone();
+        let (url, log) = fake(Arc::new(move |ep, q| match ep {
+            "getSong" if c2.load(std::sync::atomic::Ordering::SeqCst) => (200, ok(r#""song":{"id":"a","played":"1970-01-01T00:16:40.5Z"}"#)),
+            // Counts it, but the answer gets lost.
+            "scrobble" if q["time"][0] == "1000000" => {
+                c2.store(true, std::sync::atomic::Ordering::SeqCst);
+                (503, String::new())
+            }
+            _ => (200, ok("")),
+        }));
+        conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")]), 0).unwrap();
+        let a = track(&conn, "a").unwrap().id;
+        note_play(&conn, a, 1000).unwrap();
+        assert_eq!(flush(&conn).unwrap().sent, 0);
+        note_play(&conn, a, 2000).unwrap();
+        assert_eq!(flush(&conn).unwrap().sent, 2);
+        let times: Vec<_> = log.lock().unwrap().iter().filter(|(ep, _)| ep == "scrobble").map(|(_, q)| q["time"][0].clone()).collect();
+        assert_eq!(times, ["1000000", "2000000"]);
+        assert_eq!(count(&conn, "remote_outbox"), 0);
+    }
+
+    #[test]
+    fn a_server_that_cant_be_asked_for_a_song_still_gets_its_hearts_and_plays() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let (url, _) = fake(Arc::new(|ep, _| if ep == "getSong" { (404, String::new()) } else { (200, ok("")) }));
+        conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")]), 0).unwrap();
+        let a = track(&conn, "a").unwrap().id;
+        note_play(&conn, a, 1000).unwrap();
+        queue_love(&conn, &[a], true).unwrap();
+        assert_eq!(flush(&conn).unwrap().sent, 2);
+    }
+
+    #[test]
+    fn a_playlist_goes_again_once_its_songs_new_ids_are_known() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        // Like Navidrome, which leaves out songs it doesn't know without a word.
+        let (url, log) = fake(Arc::new(|ep, q| match ep {
+            "createPlaylist" => {
+                let known = q["songId"].iter().filter(|s| ["A", "B"].contains(&s.as_str())).count();
+                (200, ok(&format!(r#""playlist":{{"id":"p1","name":"Mix","songCount":{known}}}"#)))
+            }
+            _ => (200, ok("")),
+        }));
+        conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
+        secrets::set(&conn, &secret_key(1), "pw").unwrap();
+        forget_client(1);
+        let answer = |a: &str, b: &str, entry: Vec<Song>| Pulled {
+            songs: vec![song(a, "One", "Al"), song(b, "Two", "Al")],
+            playlists: vec![Playlist { id: "p1".into(), name: "Mix".into(), entry, ..Default::default() }],
+        };
+        apply(&mut conn, 1, &answer("a", "b", vec![song("a", "One", "Al")]), 0).unwrap();
+        conn.execute("UPDATE sources SET last_sync = last_sync - 60", []).unwrap();
+        let mix: i64 = conn.query_row("SELECT playlist_id FROM remote_playlists", [], |r| r.get(0)).unwrap();
+        let songs = [track(&conn, "b").unwrap().id, track(&conn, "a").unwrap().id];
+        db::set_playlist_track_ids(&mut conn, mix, &songs).unwrap();
+        queue_playlist(&conn, mix).unwrap();
+        let lists = || -> Vec<_> { log.lock().unwrap().iter().filter(|(ep, _)| ep == "createPlaylist").map(|(_, q)| q["songId"].clone()).collect() };
+        for _ in 0..2 {
+            let f = flush(&conn).unwrap();
+            assert_eq!((f.sent, f.refused.len(), count(&conn, "remote_outbox")), (0, 0, 1));
+        }
+        assert_eq!(lists(), [["b", "a"]], "not again before the next sync");
+
+        apply(&mut conn, 1, &answer("A", "B", vec![]), 0).unwrap();
+        assert_eq!(db::manual_playlist_track_ids(&conn, mix).unwrap(), songs, "the server's short list doesn't replace it");
+        assert_eq!(flush(&conn).unwrap().sent, 1);
+        assert_eq!(lists()[1], ["B", "A"]);
+
+        conn.execute("UPDATE remote_tracks SET remote_id = 'gone', state = 'local-only' WHERE remote_id = 'B'", []).unwrap();
+        queue_playlist(&conn, mix).unwrap();
+        conn.execute("UPDATE sources SET last_sync = last_sync + 60", []).unwrap();
+        let f = flush(&conn).unwrap();
+        assert_eq!((f.sent, f.refused.len(), count(&conn, "remote_outbox")), (1, 0, 0), "after a sync, a song that's left out is gone for good");
     }
 
     #[test]
@@ -1803,10 +1947,10 @@ mod tests {
         assert!(f.refused.is_empty());
         let log = log.lock().unwrap();
         let eps: Vec<&str> = log.iter().map(|(e, _)| e.as_str()).collect();
-        assert_eq!(eps, ["scrobble", "unstar", "setRating", "createPlaylist"]);
-        assert_eq!(log[0].1["time"][0], "1000000");
-        assert_eq!(log[2].1["rating"][0], "2");
-        assert_eq!(log[3].1["songId"], ["b", "a"]);
+        assert_eq!(eps, ["getSong", "scrobble", "getSong", "unstar", "setRating", "createPlaylist"]);
+        assert_eq!(log[1].1["time"][0], "1000000");
+        assert_eq!(log[4].1["rating"][0], "2");
+        assert_eq!(log[5].1["songId"], ["b", "a"]);
         let rid: String = conn.query_row("SELECT remote_id FROM remote_playlists WHERE playlist_id = 5", [], |r| r.get(0)).unwrap();
         assert_eq!(rid, "pl-9");
         let left: i64 = conn.query_row("SELECT COUNT(*) FROM remote_outbox", [], |r| r.get(0)).unwrap();
@@ -2045,7 +2189,7 @@ mod tests {
         assert_eq!(left, 0);
         let log = log.lock().unwrap();
         let eps: Vec<&str> = log.iter().map(|(e, _)| e.as_str()).collect();
-        assert_eq!(eps, ["createPlaylist", "deletePlaylist", "setRating", "setRating", "star"]);
+        assert_eq!(eps, ["createPlaylist", "deletePlaylist", "setRating", "setRating", "getSong", "star"]);
     }
 
     #[test]
