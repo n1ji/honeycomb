@@ -19,6 +19,8 @@ const RETRY_FIRST = 30_000;
 const RETRY_MAX = 15 * 60_000;
 /** Last.fm ignores scrobbles older than two weeks anyway. */
 const MAX_QUEUE = 5000;
+/** "Pro Required": since December 2026 an API key's owner has to pay for anything but sign-in and plays. */
+const PRO_REQUIRED = 33;
 
 const SERVICES = /** @type {const} */ (["lastfm", "listenbrainz"]);
 const NAMES = { lastfm: "Last.fm", listenbrainz: "ListenBrainz" };
@@ -192,6 +194,7 @@ export class Scrobbler {
       lastfmUser: await user("lastfm"),
       listenbrainzUser: await user("listenbrainz"),
       pending: this.queue.filter((e) => e.kind !== "love").length,
+      lovesRefused: this.d.settings.get("lovesRefused") === "1",
       error: this.error,
     };
   }
@@ -432,16 +435,23 @@ export class Scrobbler {
       if (!row) return;
       try {
         await this.lastfm(row.loved ? "track.love" : "track.unlove", { artist: row.artist, track: row.title }, sk);
+        await this.setLovesRefused(false);
       } catch (e) {
         if (e instanceof Auth) {
           await this.disconnect("lastfm");
           throw new Error(`${e.message.replace(/\.?$/, ".")} Sign in again in Settings → Plugins.`);
         }
         if (!(e instanceof Rejected)) throw e;
+        if (e.code === PRO_REQUIRED) await this.setLovesRefused(true);
         this.log(`Last.fm refused a love, skipping it: ${e.message}`);
       }
       await this.markSent("lastfm", [row]);
     }
+  }
+
+  /** Saved, so Settings still says it after a restart. */
+  async setLovesRefused(on) {
+    if ((this.d.settings.get("lovesRefused") === "1") !== on) await this.d.settings.set("lovesRefused", on ? "1" : "0");
   }
 
   /** The user's loved songs on Last.fm, as match candidates (newest first, at most 2,000). */
@@ -451,7 +461,13 @@ export class Scrobbler {
     if (!sk || !user) throw new Error("Sign in to Last.fm first.");
     const out = [];
     for (let page = 1, pages = 1; page <= pages && page <= 10; page++) {
-      const v = await this.lastfm("user.getLovedTracks", { user, limit: "200", page: String(page) });
+      let v;
+      try {
+        v = await this.lastfm("user.getLovedTracks", { user, limit: "200", page: String(page) });
+      } catch (e) {
+        if (!(e instanceof Rejected && e.code === PRO_REQUIRED)) throw e;
+        throw new Error("Last.fm only shares loved songs with apps that have a paid account since December 2026, so Honeycomb can't import yours.");
+      }
       const list = v?.lovedtracks?.track ?? [];
       for (const t of Array.isArray(list) ? list : [list]) {
         const artist = t?.artist?.name ?? t?.artist?.["#text"];
@@ -577,6 +593,7 @@ export class Scrobbler {
   async setOwnKey(key, secret) {
     await this.setSecret("lastfmKey", key.trim());
     await this.setSecret("lastfmSecret", secret.trim());
+    await this.setLovesRefused(false);
     this.changed();
   }
 

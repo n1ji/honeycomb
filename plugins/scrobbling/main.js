@@ -65,12 +65,20 @@ function settings(ctx, s, el) {
     const rules = s.rules();
 
     const lastfm = h("div", { class: "row" });
+    let lovesNote = null;
     if (st.lastfmUser !== null) {
       lastfm.append(
         label(`Last.fm: signed in as ${st.lastfmUser || "you"}`),
         button("Import loved songs", run(importLoved)),
         button("Sign out", run(() => s.disconnect("lastfm"))),
       );
+      if (st.lovesRefused) {
+        lovesNote = h(
+          "p",
+          { style: "margin: 0" },
+          "Last.fm only takes hearts from apps with a paid account since December 2026, so yours stay in Honeycomb. Your plays still arrive.",
+        );
+      }
     } else if (!st.lastfmKey) {
       lastfm.append(
         label("Last.fm: this build has no Last.fm API key.", "muted"),
@@ -134,13 +142,15 @@ function settings(ctx, s, el) {
     if (st.pending > 0) notes.push(h("p", { class: "muted" }, `${st.pending} scrobble${st.pending === 1 ? "" : "s"} waiting to be sent.`));
     if (st.error) notes.push(h("p", { class: "error" }, st.error));
     el.replaceChildren(
-      h("div", { style: "display: flex; flex-direction: column; gap: 8px" }, lastfm, lb),
+      h("div", { style: "display: flex; flex-direction: column; gap: 8px" }, lastfm, lovesNote, lb),
       ...notes,
       dontScrobble,
       h(
         "p",
         { class: "muted" },
-        "Songs longer than 30 seconds are scrobbled once you've heard half of them or 4 minutes. Scrobbles made offline are kept and sent later. Plays from a Rockbox player are scrobbled when you sync it, if this plugin is on. Loving a song in Honeycomb loves it on Last.fm too, even for songs you don't scrobble. For ListenBrainz, copy your user token from listenbrainz.org/settings.",
+        "Songs longer than 30 seconds are scrobbled once you've heard half of them or 4 minutes. Scrobbles made offline are kept and sent later. Plays from a Rockbox player are scrobbled when you sync it, if this plugin is on. ",
+        !st.lovesRefused && "Loving a song in Honeycomb loves it on Last.fm too, even for songs you don't scrobble. ",
+        "For ListenBrainz, copy your user token from listenbrainz.org/settings.",
       ),
     );
     el.dataset.drawn = "1";

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { LASTFM_API, LISTENBRAINZ_API, Scrobbler, leftOut, sign } from "../../plugins/scrobbling/scrobbler.js";
+import { createRuntime } from "../../src/plugin-runtime.js";
 
 const KEY = { key: "app-key", secret: "app-secret" };
 const md5 = (s) => createHash("md5").update(s, "utf8").digest("hex");
@@ -56,6 +57,10 @@ function defaultAnswer(call) {
 }
 
 const BOTH = { lastfmSession: "sk-1", listenbrainzToken: "lb-token" };
+
+/** What Last.fm answers when only a paid API account may call a method. */
+const PRO_REQUIRED = { error: 33, message: "Pro Required - The owner of this API key must have an active Pro subscription to call this method" };
+const isHeart = (method) => method === "track.love" || method === "track.unlove";
 
 test("the signature follows Last.fm's rule", () => {
   const p = { method: "track.scrobble", api_key: "k", sk: "s", "artist[0]": "Björk", format: "json" };
@@ -371,6 +376,135 @@ test("loved songs are read from Last.fm page by page", async () => {
     { title: "Song 2", artists: ["Artist"] },
   ]);
   assert.deepEqual(calls.map((c) => c.body.user), ["me", "me"]);
+});
+
+for (const loved of [true, false]) {
+  test(`${loved ? "a heart" : "an unheart"} Last.fm wants a paid account for is reported, and plays still go out`, async () => {
+    const { s, calls, timers, store } = setup({
+      secrets: BOTH,
+      answer: (c) => (isHeart(c.body.method) ? json(403, PRO_REQUIRED) : defaultAnswer(c)),
+    });
+    s.flushSoon = () => {};
+    assert.equal((await s.status()).lovesRefused, false, "not assumed before Last.fm says so");
+    await s.love(track(1), loved);
+    await s.listened(track(2), 1000);
+    await s.flush();
+    assert.equal((await s.status()).lovesRefused, true);
+    assert.deepEqual(
+      calls.map((c) => (c.url === LASTFM_API ? c.body.method : JSON.parse(c.body).listen_type)),
+      [loved ? "track.love" : "track.unlove", "track.scrobble", "single"],
+    );
+    assert.equal(store.queue, "[]");
+    assert.equal(s.error, null);
+    assert.equal(timers.length, 0, "no retry scheduled");
+  });
+}
+
+test("the report about hearts outlasts a restart, and only a heart that gets through clears it", async () => {
+  let answer = () => json(200, PRO_REQUIRED);
+  const first = setup({ secrets: BOTH, answer: () => answer() });
+  first.s.flushSoon = () => {};
+  await first.s.love(track(1), true);
+  await first.s.flush();
+
+  const { s, sets, store } = setup({ secrets: BOTH, settings: first.store, answer: () => answer() });
+  s.flushSoon = () => {};
+  const refused = async () => (await s.status()).lovesRefused;
+  assert.equal(await refused(), true);
+  answer = () => json(200, { error: 6, message: "Track not found" });
+  await s.love(track(2), true);
+  await s.flush();
+  assert.equal(await refused(), true, "a song Last.fm doesn't know says nothing about hearts");
+  await s.listened(track(3), 1000);
+  answer = () => json(200, {});
+  await s.flush();
+  assert.equal(await refused(), true, "neither does a play");
+
+  await s.love(track(4), true);
+  await s.flush();
+  assert.equal(await refused(), false);
+  assert.equal(store.lovesRefused, "0");
+  await s.love(track(5), true);
+  await s.flush();
+  assert.equal(sets.filter((k) => k === "lovesRefused").length, 1, "saved only when it changes");
+});
+
+test("hearts refused for other reasons aren't reported, and a new API key starts clean", async () => {
+  const { s } = setup({ secrets: BOTH, answer: () => json(200, { error: 6, message: "Track not found" }) });
+  s.flushSoon = () => {};
+  await s.love(track(1), true);
+  await s.flush();
+  assert.equal((await s.status()).lovesRefused, false);
+
+  const own = setup({ builtInKey: null, settings: { lovesRefused: "1" } });
+  await own.s.setOwnKey("my-key", "my-secret");
+  assert.equal((await own.s.status()).lovesRefused, false);
+});
+
+test("importing loved songs explains when Last.fm wants a paid account", async () => {
+  let error = PRO_REQUIRED;
+  const { s } = setup({ secrets: BOTH, settings: { lastfmUser: "me" }, answer: () => json(403, error) });
+  await assert.rejects(s.lovedOnLastfm(), (e) => /paid account/.test(e.message) && !/error 33|Pro Required/.test(e.message));
+  assert.equal((await s.status()).lovesRefused, false, "says nothing about sending hearts");
+  error = { error: 6, message: "User not found" };
+  await assert.rejects(s.lovedOnLastfm(), /Last\.fm: User not found \(error 6\)/);
+});
+
+test("Settings says below the Last.fm row that hearts are refused, until one gets through", async (t) => {
+  const { port1: host, port2 } = new MessageChannel();
+  t.after(() => (host.close(), port2.close()));
+  const secrets = { lastfmSession: "sk", lastfmKey: "key", lastfmSecret: "secret" };
+  let paid = false;
+  const answers = {
+    "secrets.get": (key) => secrets[key] ?? null,
+    "http.request": ({ body }) => {
+      const free = !isHeart(new URLSearchParams(body).get("method")) && !body.includes("getLovedTracks");
+      return { status: 200, headers: {}, body: JSON.stringify(free || paid ? {} : PRO_REQUIRED) };
+    },
+  };
+  const kids = new Map();
+  const toasts = [];
+  let root;
+  host.onmessage = ({ data }) => {
+    if (data.call) host.postMessage({ reply: data.id, ok: true, value: answers[data.call]?.(...data.args) });
+    for (const [kind, a, b] of data.ops ?? []) {
+      if (kind === "root") root = a;
+      else if (kind === "set") kids.set(a, b);
+      else if (kind === "add") kids.set(a, [...(kids.get(a) ?? []), ...b]);
+      else if (kind === "toast") toasts.push([a, b]);
+    }
+  };
+  const texts = (id = root) => (kids.get(id) ?? []).flatMap((k) => (typeof k === "string" ? [k] : texts(k)));
+  const until = async (done) => {
+    for (let i = 0; i < 400 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(done(), texts().join(" | "));
+  };
+  const note = () => texts().findIndex((s) => /only takes hearts from apps with a paid account/.test(s));
+  const promised = () => texts().some((s) => /Loving a song in Honeycomb loves it on Last\.fm too/.test(s));
+
+  const manifest = { id: "scrobbling", name: "Scrobbling", version: "1.0.0", main: "main.js" };
+  await createRuntime(port2, { manifest, settings: { lastfmUser: "me" }, main: "main.js" }, () => import("../../plugins/scrobbling/main.js")).start();
+  host.postMessage({ event: "section", index: 0, key: "s1" });
+  await until(() => texts().includes("Last.fm: signed in as me"));
+  assert.deepEqual([note(), promised()], [-1, true]);
+
+  host.postMessage({ event: "loved", track: track(1), loved: true });
+  await until(() => note() >= 0);
+  assert.equal(note(), texts().indexOf("ListenBrainz") - 1, "right below the Last.fm row");
+  assert.equal(promised(), false, "the text below doesn't promise the opposite");
+
+  // The newest one: each redraw makes new buttons and drops the old ones.
+  const [importButton] = [...kids].findLast(([, k]) => k[0] === "Import loved songs");
+  host.postMessage({ event: "dom", id: importButton, type: "click" });
+  await until(() => toasts.length);
+  assert.match(toasts[0][0], /^Last\.fm only shares loved songs with apps that have a paid account/);
+  assert.equal(toasts[0][1], true);
+
+  paid = true;
+  host.postMessage({ event: "loved", track: track(2), loved: true });
+  await until(() => note() < 0);
+  assert.equal(promised(), true);
+  host.postMessage({ event: "deactivate" });
 });
 
 test("default settings scrobble everything as before", async () => {
