@@ -20,7 +20,7 @@ From the code audit on 2026-11-10. Each item says what goes wrong in plain words
 | 12 | Risky | Nothing ran the tests automatically. | `.github/workflows/test.yml` |
 | 13 | Risky (low) | The sync manifest and playlist files could be written through a link planted on the drive. | `sync.rs`: `write_replacing` |
 | 17 | Risky | A music server that listed only part of its songs (while scanning, or with a drive missing) or gave them new ids made Honeycomb remove the old ones, with their listening history and playlist places. | `mirror.rs`: `apply`, `renamed` |
-| 19 | Risky | When songs had new ids on a music server, hearts, plays and playlist changes sent before the next sync were lost, because servers like Navidrome say ok to songs they don't know. A play whose answer got lost was counted twice. | `mirror.rs`: `send`, `ask_for` |
+| 19 | Risky | When songs had new ids on a music server, hearts, plays and playlist changes sent before the next sync were lost, because servers like Navidrome say ok to songs they don't know. A play whose answer got lost was counted twice. | `mirror.rs`: `send`, `ask_for`, `subsonic.rs`: `call_once` |
 
 ## Open
 

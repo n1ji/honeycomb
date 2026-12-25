@@ -33,6 +33,9 @@ pub struct Client {
     pub song_lyrics: bool,
     pub index_based_queue: bool,
     agent: ureq::Agent,
+    /// Keeps no connection open: on one that was, ureq sends a request again by
+    /// itself when its answer gets lost, and a play would count twice.
+    once: ureq::Agent,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -139,12 +142,12 @@ pub fn trim_queue<T>(songs: &[T], current: usize, limit: usize) -> (&[T], usize)
     (&songs[start..end], current - start)
 }
 
+fn agent() -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(60))
+}
+
 impl Client {
     pub fn new(base: &str, user: &str, auth: Auth) -> Client {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(60))
-            .build();
         Client {
             base: normalize_url(base),
             user: user.to_string(),
@@ -152,7 +155,8 @@ impl Client {
             form_post: false,
             song_lyrics: false,
             index_based_queue: false,
-            agent,
+            agent: agent().build(),
+            once: agent().max_idle_connections(0).build(),
         }
     }
 
@@ -160,17 +164,17 @@ impl Client {
     /// servers behind a proxy that checks one (Cloudflare Access with mTLS and the like).
     pub fn with_identity(mut self, p12: &[u8], password: &str) -> Result<Client> {
         let config = tls_config(p12, password)?;
-        self.agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(60))
-            .tls_config(config)
-            .build();
+        self.agent = agent().tls_config(config.clone()).build();
+        self.once = agent().tls_config(config).max_idle_connections(0).build();
         Ok(self)
     }
 
     pub fn request(&self, endpoint: &str) -> ureq::Request {
-        let r = self
-            .agent
+        self.request_on(&self.agent, endpoint)
+    }
+
+    fn request_on(&self, agent: &ureq::Agent, endpoint: &str) -> ureq::Request {
+        let r = agent
             .get(&format!("{}/rest/{endpoint}", self.base))
             .query("v", API_VERSION)
             .query("c", CLIENT)
@@ -196,6 +200,12 @@ impl Client {
         if let Some(t) = timeout {
             r = r.timeout(t);
         }
+        finish(endpoint, r.call())
+    }
+
+    /// For what mustn't happen twice.
+    fn call_once(&self, endpoint: &str, params: &[(&str, &str)]) -> Result<Value> {
+        let r = params.iter().fold(self.request_on(&self.once, endpoint), |r, (k, v)| r.query(k, v));
         finish(endpoint, r.call())
     }
 
@@ -338,7 +348,7 @@ impl Client {
         let p: Playlist = if as_form {
             self.post("createPlaylist", &params, "playlist")?
         } else {
-            self.get("createPlaylist", &params, "playlist")?
+            extract("createPlaylist", self.call_once("createPlaylist", &params)?, "playlist")?
         };
         let short = p.song_count.is_some_and(|n| (n as usize) < head.len());
         let rid = match id {
@@ -358,7 +368,7 @@ impl Client {
             let mut params = Vec::with_capacity(1 + chunk.len());
             params.push(("playlistId", rid.as_str()));
             params.extend(chunk.iter().map(|s| ("songIdToAdd", s.as_str())));
-            self.call("updatePlaylist", &params)?;
+            self.call_once("updatePlaylist", &params)?;
         }
         if id.is_some() {
             // createPlaylist with an id keeps the old name.
@@ -368,7 +378,7 @@ impl Client {
     }
 
     pub fn delete_playlist(&self, id: &str) -> Result<()> {
-        self.call("deletePlaylist", &[("id", id)]).map(drop)
+        self.call_once("deletePlaylist", &[("id", id)]).map(drop)
     }
 
     pub fn star(&self, id: &str, on: bool) -> Result<()> {
@@ -386,7 +396,7 @@ impl Client {
 
     pub fn scrobble(&self, id: &str, played_at: i64) -> Result<()> {
         let ms = (played_at * 1000).to_string();
-        self.call("scrobble", &[("id", id), ("time", &ms), ("submission", "true")]).map(drop)
+        self.call_once("scrobble", &[("id", id), ("time", &ms), ("submission", "true")]).map(drop)
     }
 
     pub fn stream(&self, id: &str, transcode: Option<(&str, u32)>) -> ureq::Request {
@@ -929,6 +939,40 @@ pub(crate) mod tests {
         assert_eq!(parse_time("1970-01-01T00:00:00+"), None);
         assert_eq!(parse_time("1970-01-01T00:00:00+02:3"), None);
         assert_eq!(parse_time("nope"), None);
+    }
+
+    #[test]
+    fn a_play_isnt_sent_again_when_its_answer_gets_lost() {
+        // Keeps connections open, and closes one instead of answering a play it counted.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let plays = Arc::new(Mutex::new(0));
+        let counted = plays.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let counted = counted.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    loop {
+                        let (mut line, mut header) = (String::new(), String::new());
+                        if r.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        while r.read_line(&mut header).is_ok_and(|n| n > 2) {}
+                        if line.contains("/scrobble") {
+                            *counted.lock().unwrap() += 1;
+                            return;
+                        }
+                        let body = ok("");
+                        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    }
+                });
+            }
+        });
+        let c = Client::new(&url, "ann", Auth::Password("pw".into()));
+        c.song("a").unwrap();
+        assert!(c.scrobble("a", 1000).is_err());
+        assert_eq!(*plays.lock().unwrap(), 1);
     }
 
     #[test]
