@@ -158,11 +158,15 @@ pub fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 7 {
+        // v7: 0.4.0's new tables and columns are added wherever they're missing. The number is for the backup above.
+        conn.execute_batch("PRAGMA user_version = 7;")?;
+    }
     Ok(())
 }
 
 /// The `user_version` the steps in `migrate` end at.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// Copy an existing library to `library.db.v<N>.bak` before upgrading it, so
 /// a failed or unwanted upgrade can be undone. VACUUM INTO writes a
@@ -504,6 +508,11 @@ mod tests {
         let backup = Connection::open(dir.join("library.db.v5.bak")).unwrap();
         let (n, v): (i64, i64) = backup.query_row("SELECT (SELECT COUNT(*) FROM tracks), (SELECT user_version FROM pragma_user_version)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((n, v), (1, 5));
+
+        // 0.3.0 ended at version 6.
+        conn.execute_batch("PRAGMA user_version = 6;").unwrap();
+        migrate(&conn).unwrap();
+        assert!(dir.join("library.db.v6.bak").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -531,7 +540,7 @@ mod tests {
         let t = &all_tracks(&conn).unwrap()[0];
         assert!(!t.loved && !t.inbox);
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, SCHEMA_VERSION);
     }
 
     #[test]
