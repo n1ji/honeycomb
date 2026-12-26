@@ -35,8 +35,8 @@ Honeycomb only connects to the internet for:
 - GitHub's API, to check for a newer release.
 - LRCLIB (lrclib.net), for lyrics, when online lookup is on.
 - Your own music server, if you add one: to play its songs with their covers
-  and lyrics, and to keep your plays, hearts, ratings, playlists and queue
-  there.
+  and lyrics, and to keep your plays, hearts, ratings and playlists there. Your
+  queue goes there too if you turn that on.
 - Last.fm and ListenBrainz, through the Scrobbling plugin that comes with
   Honeycomb, once you turn it on and sign in.
 - Plugins you turn on (Settings → Plugins), which can only reach the hosts

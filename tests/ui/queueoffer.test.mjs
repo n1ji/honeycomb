@@ -49,8 +49,8 @@ test("focus refetch requires being away for at least 5 minutes", () => {
   assert.equal(shouldRefetchOnFocus(1_000, 1_000 + FOCUS_REFETCH_MS + 60_000), true);
 });
 
-test("only offers a remote queue when enabled, servers exist, and local queue is empty", () => {
-  assert.equal(canOfferRemoteQueue({ queueSync: undefined, serverCount: 1, queueLen: 0, playingTrackId: null }), true);
+test("only offers a remote queue once turned on, when servers exist and the local queue is empty", () => {
+  assert.equal(canOfferRemoteQueue({ queueSync: undefined, serverCount: 1, queueLen: 0, playingTrackId: null }), false);
   assert.equal(canOfferRemoteQueue({ queueSync: "on", serverCount: 2, queueLen: 0, playingTrackId: null }), true);
   assert.equal(canOfferRemoteQueue({ queueSync: "off", serverCount: 1, queueLen: 0, playingTrackId: null }), false);
   assert.equal(canOfferRemoteQueue({ queueSync: "on", serverCount: 0, queueLen: 0, playingTrackId: null }), false);

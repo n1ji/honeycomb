@@ -187,7 +187,7 @@ export function serverQuality(setSetting: (k: string, v: string) => Promise<void
     sel.addEventListener("change", () => run(() => setSetting(key, sel.value)));
     return h("label", { class: "field" }, h("span", {}, title), sel, h("span", { class: "muted" }, note));
   };
-  const queueSync = h("input", { type: "checkbox", checked: store.settings.queueSync !== "off" });
+  const queueSync = h("input", { type: "checkbox", checked: store.settings.queueSync === "on" });
   queueSync.addEventListener("change", () =>
     run(async () => {
       await setSetting("queueSync", queueSync.checked ? "on" : "off");
@@ -199,6 +199,6 @@ export function serverQuality(setSetting: (k: string, v: string) => Promise<void
     pick("serverStream", "Stream from servers", "Lower quality saves data away from home. The server converts the music, so changes between songs may not be gapless."),
     pick("serverOffline", "Keep offline as", "For albums kept offline and server songs synced to a folder or device (unless the sync converts them itself). Smaller copies fit more music; the server does the converting, and copies made before stay as they are."),
     h("label", { class: "check" }, queueSync, "Remember my queue on my music server"),
-    h("p", { class: "muted" }, "Each server keeps one queue per user, so other apps signed in as the same user can see and replace it."),
+    h("p", { class: "muted" }, "Saves your queue there and offers to continue one you left on another device. Each server keeps one queue per user, so other apps signed in as the same user can see and replace it."),
   ];
 }

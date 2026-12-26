@@ -19,7 +19,7 @@ function canAsk(): boolean {
 /** Ask each server for a saved play queue, while Honeycomb's own queue is empty. */
 export async function checkRemoteQueue() {
   if (!canAsk()) {
-    if (store.settings.queueSync === "off" && store.remoteQueue) store.setRemoteQueue(null);
+    if (store.settings.queueSync !== "on" && store.remoteQueue) store.setRemoteQueue(null);
     return;
   }
   const gen = ++fetchGen;
@@ -57,7 +57,7 @@ export function mountRemoteQueueFocus() {
     if (store.queue.trackIds.length > 0 || store.queue.current !== null) fetchGen++;
   });
   store.on("settings", () => {
-    if (store.settings.queueSync === "off" && store.remoteQueue) store.setRemoteQueue(null);
+    if (store.settings.queueSync !== "on" && store.remoteQueue) store.setRemoteQueue(null);
   });
   store.on("tracks", () => {
     const q = store.remoteQueue;

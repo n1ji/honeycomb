@@ -290,7 +290,7 @@ fn set_setting(state: State<AppState>, key: String, value: String) -> CmdResult<
         return Err("not a setting the UI can change".into());
     }
     db::set_setting(&state.conn(), &key, &value).map_err(err)?;
-    if key == "queueSync" && value == "off" {
+    if key == "queueSync" && value != "on" {
         queuesync::cancel();
     }
     Ok(())

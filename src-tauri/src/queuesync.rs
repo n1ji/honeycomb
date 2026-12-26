@@ -69,7 +69,7 @@ pub fn enabled(conn: &Connection) -> bool {
         .optional()
         .ok()
         .flatten()
-        .is_none_or(|v| v != "off")
+        .is_some_and(|v| v == "on")
 }
 
 /// Filter a queue down to the songs of the currently playing track's server.
@@ -658,20 +658,21 @@ mod tests {
             add_server(&conn, s1, "Navidrome", &url, "indexBasedQueue");
             let t1 = add_remote_track(&conn, s1, "s1", 200.0, "remote");
             let t2 = add_remote_track(&conn, s1, "s2", 200.0, "remote");
-            // Turn queueSync off: neither saving nor fetching contacts the server.
-            db::set_setting(&conn, "queueSync", "off").unwrap();
             (t1, t2)
         };
+        let set = |v: &str| db::set_setting(&db::open(&db_path).unwrap(), "queueSync", v).unwrap();
 
-        assert_eq!(send_save(&db_path, &[t1, t2], 1, 65.0, None).unwrap(), None);
-        assert_eq!(fetch(&db_path).unwrap(), None);
-        assert!(log.lock().unwrap().is_empty());
-
-        // Turn queueSync back on.
-        {
-            let conn = db::open(&db_path).unwrap();
-            db::set_setting(&conn, "queueSync", "on").unwrap();
+        // Never set and off both mean that the server hears nothing.
+        for value in [None, Some("off")] {
+            if let Some(v) = value {
+                set(v);
+            }
+            assert_eq!(send_save(&db_path, &[t1, t2], 1, 65.0, None).unwrap(), None);
+            assert_eq!(fetch(&db_path).unwrap(), None);
+            assert!(log.lock().unwrap().is_empty(), "sent something while {value:?}");
         }
+
+        set("on");
         assert_eq!(send_save(&db_path, &[t1, t2], 1, 65.0, None).unwrap(), Some(s1));
         {
             let log = log.lock().unwrap();

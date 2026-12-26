@@ -35,5 +35,5 @@ export function canOfferRemoteQueue(opts: {
   queueLen: number;
   playingTrackId: number | null;
 }): boolean {
-  return opts.queueSync !== "off" && opts.serverCount > 0 && opts.queueLen === 0 && opts.playingTrackId === null;
+  return opts.queueSync === "on" && opts.serverCount > 0 && opts.queueLen === 0 && opts.playingTrackId === null;
 }
