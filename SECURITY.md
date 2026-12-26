@@ -34,13 +34,17 @@ Honeycomb only connects to the internet for:
 
 - GitHub's API, to check for a newer release.
 - LRCLIB (lrclib.net), for lyrics, when online lookup is on.
+- Your own music server, if you add one: to play its songs with their covers
+  and lyrics, and to keep your plays, hearts, ratings, playlists and queue
+  there.
 - Last.fm and ListenBrainz, through the Scrobbling plugin that comes with
   Honeycomb, once you turn it on and sign in.
 - Plugins you turn on (Settings → Plugins), which can only reach the hosts
-  listed in their `plugin.json`. Honeycomb ships with one, Scrobbling, and it's
-  off until you turn it on. Each plugin runs in its own sandbox: it can read
-  your library, change playlists and control playback, but it can't read your
-  files or another plugin's logins.
+  listed in their `plugin.json`. Honeycomb ships with three: Scrobbling,
+  Endless queue and Sound analysis. They're off until you turn them on, and
+  only Scrobbling has hosts of its own. Each plugin runs in its own sandbox: it
+  can read your library, change playlists and control playback, but it can't
+  read your files or another plugin's logins.
 
 It never uploads your music files. It only changes them when you edit tags,
 and then writes the change to a copy that replaces the original once the write

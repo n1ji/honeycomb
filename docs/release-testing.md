@@ -5,6 +5,9 @@ Building it isn't enough.
 
 ## 1. Cut the release
 
+First read README.md, SECURITY.md and the website's privacy page once more: do
+they still match what the app does, and what it sends to whom?
+
 Work happens on `dev`; `main` always matches the newest release, so anyone
 building from source gets what was released. To release, bring `dev` into
 `main` first:
@@ -15,7 +18,10 @@ git merge --ff-only dev
 scripts/release.sh 0.1.1
 ```
 
-This bumps the version everywhere, turns CHANGELOG.md's **Unreleased** section
+If the merge is refused, `main` has a commit `dev` doesn't, like an edit made on
+GitHub. Merge `main` into `dev` first.
+
+`release.sh` bumps the version everywhere, turns CHANGELOG.md's **Unreleased** section
 into the version's notes, commits and tags. Nothing is pushed yet. After
 publishing (step 4), carry the release commit back to `dev`:
 

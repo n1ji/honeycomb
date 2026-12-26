@@ -32,16 +32,18 @@
 **Play**
 - Gapless MP3, FLAC, AAC, ALAC, Ogg Vorbis, WAV and AIFF, with ReplayGain by track or album.
 - Synced lyrics from the file, a `.lrc` next to it, your music server or [LRCLIB](https://lrclib.net) (the online lookup can be turned off).
-- A quality badge that shows the whole path from the file to your speakers.
+- **Endless queue**: when your queue runs out, it adds songs from your library that fit. It's a plugin, so turn it on in Settings → Plugins.
+- A 10-band equalizer with presets, and a quality badge that shows the whole path from the file to your speakers.
 - **Listening mode** for enjoying music with big covers, and **Advanced mode** for looking after a library. Ctrl/⌘ + L switches without stopping the song.
 
 **Organize**
-- A Genre → Artist → Album browser, smart playlists, half-star ratings and hearts.
+- A Genre → Artist → Album browser, a grid of album covers, smart playlists, half-star ratings and hearts.
 - Edit tags and covers for one song or many at once.
 - Watched folders, an Inbox for new music, and Library health, which finds split albums, duplicates and missing tags.
+- Listening stats with your top artists, albums and songs, and a Sound analysis plugin that measures tempo and how hard a song hits. Both are worked out on your computer.
 
 **Connect**
-- Play from Navidrome and other OpenSubsonic servers, and keep albums offline.
+- Play from Navidrome and other OpenSubsonic servers, keep albums offline, and continue your queue on another device.
 - Scrobble to Last.fm and ListenBrainz, also for songs you played offline.
 - Sync to music players and flash drives, converting on the way if you like. Rockbox play counts come back.
 - [Plugins](docs/plugins.md), each in its own sandbox.
@@ -49,7 +51,7 @@
 **Make it yours**
 - Dark, Light and Midnight themes, your own colors, and panels, columns and buttons you can move or hide.
 
-Coming next: an endless queue, listening stats and more. See the [roadmap](ROADMAP.md).
+What's coming next is on the [roadmap](ROADMAP.md).
 
 ## Download
 
