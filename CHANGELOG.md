@@ -6,6 +6,8 @@ and uses it as the GitHub release notes.
 
 ## Unreleased
 
+## 0.4.0, 2026-12-27
+
 - Advanced mode can show your albums as a **grid of covers**. Flip the new **List / Covers** switch next to the search box: it works in your library, the Inbox and playlists, together with search and the column browser, and sorts by artist, album, year or what you added last. Hover a cover to play it, drag it onto a playlist, or double-click it to see its songs and use **Covers** to go back to where you were.
 - Added a 10-band equalizer with a preamp and presets in Settings → Playback. It's off by default (keeping playback untouched), applies changes live with clipping prevention, and shows up in the signal path when on.
 - New plugin: **Endless queue**. Turn it on in Settings → Plugins, then click ∞ **Endless queue** in the sidebar (or the **∞** button in the top bar in Listening mode). When your queue is about to run out, Honeycomb adds more songs from your library that fit what's playing. Your own picks always play first, and it waits while repeat is on. You can keep it to one genre or to your hearts, slide between songs you hardly play and old favorites, and, with Sound analysis on, choose how hard the music should be or let it match what's playing. Tick **Dig up songs from albums I like** to lean towards unplayed songs from albums where you gave another song a heart or at least 4 stars. While music plays, **Softer**, **Harder**, **Slower** and **Faster** swap the songs it added for new ones. Right-click any song and choose **More like this** to play it followed by similar songs.
