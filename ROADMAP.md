@@ -19,12 +19,12 @@ October went faster than planned: most of Months 1–4 is already built. Every i
 
 | Mark | Meaning |
 | --- | --- |
-| 🚀 | **Live:** in a published release (newest: 0.3.0, 2026-11-30), so people who download Honeycomb have it |
+| 🚀 | **Live:** in a published release (newest: 0.4.0, 2026-12-27), so people who download Honeycomb have it |
 | 🔧 | **On dev:** done and pushed to `dev`, waiting for the next release (listed under "Unreleased" in `CHANGELOG.md`) |
 | 🟡 | Partly done, or done but not tested yet (the note says which, and whether it's live) |
 | (none) | Not started |
 
-To check yourself: `git log --oneline v0.3.0..origin/dev` lists what's on dev but not released, and `git log --oneline origin/dev..dev` lists local commits that aren't pushed yet.
+To check yourself: `git log --oneline v0.4.0..origin/dev` lists what's on dev but not released, and `git log --oneline origin/dev..dev` lists local commits that aren't pushed yet.
 
 **Next up (picked 2026-10-31; 1 and 2 shipped in 0.2.0, the rest is aimed at 0.3)**
 
@@ -37,7 +37,7 @@ These come first, ahead of the month order below:
 5. 🚀 **Watch library folders.** *Since 0.3.0.* Use the `notify` crate to start the quick rescan a moment after files change, so new music lands in the Inbox without "Rescan now". If a scan is already running, run another one when it finishes.
 6. 🚀 **Album art grid view.** *Since 0.3.0, as part of Listening mode:* a second interface made for playing music (album cover grid, artists, playlists, songs, album pages, a big Now Playing view), next to the current one, now called Advanced mode. Still open: cached cover thumbnails, so the grid loads small images instead of full-size covers.
 7. 🚀 **Listening mode.** *Since 0.3.0.* A second, simpler interface built around album art, Now Playing and lyrics. Today's interface becomes Advanced mode, a switch moves between them, and Sync works in both.
-8. 🟡 **Endless queue.** *Started 2026-12-03.* A bundled plugin that adds songs from the library when the queue runs low, chosen by genre, year, hearts, ratings and play counts. Sound measuring (the Sound analysis plugin: BPM, grit, punch and density, with columns and smart rules) is on dev too, along with hardness controls, live nudges and "More like this" (step 3, 2026-12-09). Step 4 (energy curves) is now started with "Build up" and "Wind down"; next is the rest of the curves, then the phone apps getting it as plain settings.
+8. 🚀 **Endless queue.** *Since 0.4.0.* A bundled plugin that adds songs from the library when the queue runs low, chosen by genre, year, hearts, ratings and play counts. Sound measuring (the Sound analysis plugin: BPM, grit, punch and density, with columns and smart rules) came with it, along with hardness controls, live nudges, "More like this", "Build up" and "Wind down". Next is the rest of the energy curves, then the phone apps getting it as plain settings.
 
 ## October 2026: done ahead of plan
 
@@ -100,14 +100,14 @@ Everything finished so far, including items that were planned for later months a
 
 Sign-in, scrobbling and the offline queue were done in October.
 
-- Sync loves both ways with the loved flag. (Hearts are in the UI now, on dev.)
+- Sync loves both ways with the loved flag. Hearts go to Last.fm since 0.3.0, but since December 2026 Last.fm wants a paid account for anything besides sending plays.
 - Optional: import play counts from Last.fm for tracks that have none locally.
 - Loves on ListenBrainz too, synced both ways like Last.fm loves.
-- 🔧 Don't scrobble some music: leave out audiobooks, podcasts, or a genre or folder the user picks.
-- 🔧 Rockbox scrobbling (moved up from Month 4): a UTC offset setting, so plays read from `playback.log` can be scrobbled.
-- 🔧 Skip-aware smart rules, from the listening history: "skipped more than 3 times", "skipped in the first 30 seconds", "not heard in 6 months".
-- 🔧 Listening stats: top artists, albums and songs by week, month or year, skip rate and listening time, all worked out on the computer from the listening history. Could become a year-end recap.
-- 🟡 Media keys and the system Now Playing controls (`media.rs`). Live in 0.1.1 and works on macOS, and now on Windows too (fixed on `dev` 2026-12-14: Windows was given the cover in a path format it refused). Pressing the real keys on a Windows keyboard hasn't been tried yet, Linux is still untested, and media keys sometimes going to a browser tab isn't confirmed fixed.
+- 🚀 Don't scrobble some music: leave out audiobooks, podcasts, or a genre or folder the user picks.
+- 🚀 Rockbox scrobbling (moved up from Month 4): a UTC offset setting, so plays read from `playback.log` can be scrobbled.
+- 🚀 Skip-aware smart rules, from the listening history: "skipped more than 3 times", "skipped in the first 30 seconds", "not heard in 6 months".
+- 🚀 Listening stats: top artists, albums and songs by week, month or year, skip rate and listening time, all worked out on the computer from the listening history. Could become a year-end recap.
+- 🟡 Media keys and the system Now Playing controls (`media.rs`). Works on macOS since 0.1.1 and on Windows since 0.4.0, tried with real keys. Linux is still untested, and media keys sometimes going to a browser tab isn't confirmed fixed.
 
 **Done when:** a week of daily listening shows up correctly on Last.fm, including songs played offline.
 
@@ -141,9 +141,9 @@ Converting and reading Rockbox play counts were done in October; Rockbox scrobbl
 
 Lyrics were done in October.
 
-- An album art grid view (done on dev: a List / Covers switch in Advanced mode, in addition to Listening mode).
-- A basic equalizer (done on dev: 10 bands, a preamp and presets).
-- 🟡 Fix: changing the queue in the last 2 seconds of a track (#3) is fixed in code (live in 0.1.1) and needs a listening test. Unreadable files being re-read on every rescan (#6) is fixed on dev. Still open: why 64 files fail to read (#2); Settings → Library → Unreadable files now shows the reasons.
+- 🚀 An album art grid view. *Since 0.4.0:* a List / Covers switch in Advanced mode, in addition to Listening mode.
+- 🚀 A basic equalizer. *Since 0.4.0:* 10 bands, a preamp and presets.
+- 🟡 Fix: changing the queue in the last 2 seconds of a track (#3) is fixed in code (live in 0.1.1) and needs a listening test. Unreadable files being re-read on every rescan (#6) is fixed since 0.2.0. Still open: why 64 files fail to read (#2); Settings → Library → Unreadable files now shows the reasons.
 
 **Done when:** Honeycomb works as someone's only player for two weeks without them going back.
 
@@ -164,7 +164,7 @@ Kept to what 1.0 needs. Nice-to-haves moved to "Later"; drag to reorder was done
 
 Small steps first, the big launch at 1.0. Nothing here before finals are over.
 
-1. **Release what's on `dev`.** 0.3.0 can't save tags on Windows, and its Now Playing breaks there for songs with a cover; both are fixed on `dev`. Go through `docs/release-testing.md` on the Mac and the Windows PC.
+1. 🚀 **Release what's on `dev`.** 0.3.0 can't save tags on Windows, and its Now Playing breaks there for songs with a cover; 0.4.0 fixes both.
 2. **Check before inviting anyone:**
    - A week of daily use with a big, messy, real library. Back it up first, and test tag edits and sync deletes on a copy.
    - The real media keys on a Windows keyboard, and Now Playing on the Mac after the Windows fix.
