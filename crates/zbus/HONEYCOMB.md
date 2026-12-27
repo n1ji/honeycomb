@@ -13,7 +13,7 @@ and `src/connection/socket/mod.rs`. Tests, examples and benchmarks were left out
 `tests/unknown_fields.rs` is new:
 
 ```bash
-cd crates/zbus && cargo test --test unknown_fields
+cd crates/zbus && cargo test --features p2p --test unknown_fields
 ```
 
 Delete this folder, and the `[patch.crates-io]` lines in `src-tauri/Cargo.toml`, once

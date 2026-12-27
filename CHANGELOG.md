@@ -6,6 +6,8 @@ and uses it as the GitHub release notes.
 
 ## Unreleased
 
+- On Linux, another program on your computer can't cut Honeycomb off from media keys and your saved logins anymore (RUSTSEC-2026-0724, the known issue in 0.4.0).
+
 ## 0.4.0, 2026-12-27
 
 - Advanced mode can show your albums as a **grid of covers**. Flip the new **List / Covers** switch next to the search box: it works in your library, the Inbox and playlists, together with search and the column browser, and sorts by artist, album, year or what you added last. Hover a cover to play it, drag it onto a playlist, or double-click it to see its songs and use **Covers** to go back to where you were.

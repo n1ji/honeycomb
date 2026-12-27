@@ -5,9 +5,12 @@ use serde::{
 };
 use std::{borrow::Cow, num::NonZeroU32};
 use zbus_names::{BusName, ErrorName, InterfaceName, MemberName, UniqueName};
-use zvariant::{ObjectPath, Signature, Type, Value};
+use zvariant::{
+    Endian, ObjectPath, Signature, Type, Value,
+    serialized::{self, Format},
+};
 
-use crate::message::{FieldCode, Header, Message};
+use crate::message::{FieldCode, Header, Message, header::MIN_MESSAGE_SIZE};
 
 /// A collection of [`Field`] instances.
 ///
@@ -95,6 +98,182 @@ impl Serialize for SignatureSerializer<'_> {
     }
 }
 
+impl<'f> Fields<'f> {
+    /// Read the fields that [`known_fields`] found.
+    pub fn read(known: &'f [serialized::Data<'_, '_>]) -> crate::Result<Self> {
+        let mut fields = Self::new();
+        for field in known {
+            let ((code, value), _) = field.deserialize::<(FieldCode, Value<'f>)>()?;
+            fields.set::<zvariant::Error>(code, value)?;
+        }
+
+        Ok(fields)
+    }
+
+    fn set<E: Error>(&mut self, code: FieldCode, value: Value<'f>) -> Result<(), E> {
+        match code {
+            FieldCode::Invalid => return Err(E::custom("0 is not the code of a header field")),
+            FieldCode::Unknown => (),
+            FieldCode::Path => {
+                self.path = Some(ObjectPath::try_from(value).map_err(E::custom)?)
+            }
+            FieldCode::Interface => {
+                self.interface =
+                    Some(InterfaceName::try_from(value).map_err(E::custom)?)
+            }
+            FieldCode::Member => {
+                self.member = Some(MemberName::try_from(value).map_err(E::custom)?)
+            }
+            FieldCode::ErrorName => {
+                self.error_name = Some(ErrorName::try_from(value).map_err(E::custom)?)
+            }
+            FieldCode::ReplySerial => {
+                let value = u32::try_from(value)
+                    .map_err(E::custom)
+                    .and_then(|v| v.try_into().map_err(E::custom))?;
+                self.reply_serial = Some(value)
+            }
+            FieldCode::Destination => {
+                self.destination = Some(BusName::try_from(value).map_err(E::custom)?)
+            }
+            FieldCode::Sender => {
+                self.sender = Some(UniqueName::try_from(value).map_err(E::custom)?)
+            }
+            FieldCode::Signature => {
+                self.signature =
+                    Cow::Owned(Signature::try_from(value).map_err(E::custom)?)
+            }
+            FieldCode::UnixFDs => {
+                self.unix_fds = Some(u32::try_from(value).map_err(E::custom)?)
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// The header fields of `message` that zbus knows, without reading the values of the others.
+///
+/// `message` starts where the message does, and holds at least its header, whose fields take
+/// `fields_len` bytes. Unknown fields are only skipped: their values can be of any type, and one
+/// that zbus can't read must not end the connection (RUSTSEC-2026-0724).
+pub(crate) fn known_fields<'b, 'fds>(
+    message: &serialized::Data<'b, 'fds>,
+    fields_len: u32,
+) -> crate::Result<Vec<serialized::Data<'b, 'fds>>> {
+    let end = MIN_MESSAGE_SIZE
+        .checked_add(fields_len as usize)
+        .filter(|end| *end <= message.bytes().len())
+        .ok_or(crate::Error::InvalidField)?;
+    let mut skip = Skip {
+        bytes: &message.bytes()[..end],
+        pos: MIN_MESSAGE_SIZE,
+        endian: message.context().endian(),
+    };
+    let mut known = Vec::new();
+    while skip.pos < end {
+        skip.align(8).ok_or(crate::Error::InvalidField)?;
+        let start = skip.pos;
+        let code = skip.take(1).ok_or(crate::Error::InvalidField)?[0];
+        skip.variant(0).ok_or(crate::Error::InvalidField)?;
+        match code {
+            0 => return Err(crate::Error::InvalidField),
+            1..=9 => known.push(message.slice(start..skip.pos)),
+            _ => (),
+        }
+    }
+
+    Ok(known)
+}
+
+/// Walks over values without reading more of them than what tells where they end. Every step is
+/// `None` if the bytes end too early or a signature is invalid.
+struct Skip<'b> {
+    bytes: &'b [u8],
+    pos: usize,
+    endian: Endian,
+}
+
+impl<'b> Skip<'b> {
+    /// How many variants can be in each other, as in the D-Bus specification.
+    const MAX_DEPTH: u8 = 64;
+
+    fn take(&mut self, len: usize) -> Option<&'b [u8]> {
+        let end = self.pos.checked_add(len)?;
+        let taken = self.bytes.get(self.pos..end)?;
+        self.pos = end;
+
+        Some(taken)
+    }
+
+    fn align(&mut self, alignment: usize) -> Option<()> {
+        self.take(self.pos.wrapping_neg() % alignment).map(|_| ())
+    }
+
+    fn len(&mut self) -> Option<usize> {
+        self.align(4)?;
+        let len = self.take(4)?;
+
+        Some(self.endian.read_u32(len) as usize)
+    }
+
+    fn variant(&mut self, depth: u8) -> Option<()> {
+        if depth > Self::MAX_DEPTH {
+            return None;
+        }
+        let len = self.take(1)?[0] as usize;
+        let signature = Signature::from_bytes(self.take(len)?).ok()?;
+        self.take(1)?;
+        if signature == Signature::Unit {
+            return None;
+        }
+
+        self.value(&signature, depth)
+    }
+
+    fn value(&mut self, signature: &Signature, depth: u8) -> Option<()> {
+        match signature {
+            // The 0 at the end isn't part of the length.
+            Signature::Str | Signature::ObjectPath => {
+                let len = self.len()?;
+                self.take(len)?;
+                self.take(1)?;
+            }
+            Signature::Signature => {
+                let len = self.take(1)?[0] as usize;
+                self.take(len)?;
+                self.take(1)?;
+            }
+            Signature::Variant => self.variant(depth + 1)?,
+            // The padding before the first element isn't part of the length.
+            Signature::Array(element) => {
+                let len = self.len()?;
+                self.align(element.alignment(Format::DBus))?;
+                self.take(len)?;
+            }
+            Signature::Dict { .. } => {
+                let len = self.len()?;
+                self.align(8)?;
+                self.take(len)?;
+            }
+            Signature::Structure(fields) => {
+                self.align(8)?;
+                for field in fields.iter() {
+                    self.value(field, depth)?;
+                }
+            }
+            // The other types are as long as their alignment.
+            _ => {
+                let len = signature.alignment(Format::DBus);
+                self.align(len)?;
+                self.take(len)?;
+            }
+        }
+
+        Some(())
+    }
+}
+
 impl<'de: 'f, 'f> Deserialize<'de> for Fields<'f> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -119,40 +298,7 @@ impl<'de> Visitor<'de> for FieldsVisitor {
     {
         let mut fields = Fields::new();
         while let Some((code, value)) = visitor.next_element::<(FieldCode, Value<'de>)>()? {
-            match code {
-                FieldCode::Path => {
-                    fields.path = Some(ObjectPath::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Interface => {
-                    fields.interface =
-                        Some(InterfaceName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Member => {
-                    fields.member = Some(MemberName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::ErrorName => {
-                    fields.error_name = Some(ErrorName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::ReplySerial => {
-                    let value = u32::try_from(value)
-                        .map_err(V::Error::custom)
-                        .and_then(|v| v.try_into().map_err(V::Error::custom))?;
-                    fields.reply_serial = Some(value)
-                }
-                FieldCode::Destination => {
-                    fields.destination = Some(BusName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Sender => {
-                    fields.sender = Some(UniqueName::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::Signature => {
-                    fields.signature =
-                        Cow::Owned(Signature::try_from(value).map_err(V::Error::custom)?)
-                }
-                FieldCode::UnixFDs => {
-                    fields.unix_fds = Some(u32::try_from(value).map_err(V::Error::custom)?)
-                }
-            }
+            fields.set(code, value)?;
         }
 
         Ok(fields)

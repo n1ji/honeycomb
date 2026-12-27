@@ -205,3 +205,8 @@ features = [
 level = "warn"
 priority = 0
 check-cfg = ["cfg(tokio_unstable)"]
+
+[[test]]
+name = "unknown_fields"
+path = "tests/unknown_fields.rs"
+required-features = ["p2p", "async-io"]

@@ -67,6 +67,11 @@ notify = "8"
 # Mock runtime for driving the player in tests.
 tauri = { version = "2", features = ["test"] }
 
+# zbus 5.19.0 with the fix for RUSTSEC-2026-0724, until souvlaki and
+# tauri-plugin-opener use zbus 6.9 or newer. See crates/zbus/HONEYCOMB.md.
+[patch.crates-io]
+zbus = { path = "../crates/zbus" }
+
 # Optimize dependencies in dev builds: unoptimized audio decoding and tag
 # parsing are slow enough to stutter and to make library scans crawl.
 [profile.dev.package."*"]
