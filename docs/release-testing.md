@@ -70,4 +70,6 @@ as its notes. Download one artifact per platform from the draft, run the
 self-test on it once more, then publish the draft.
 
 - [ ] The draft has `latest.json` and a `.sig` next to each update file (`Honeycomb_universal.app.tar.gz`, the Windows setup .exe). Without them the "Update signing" step found no key, and the app can only offer a download link.
+- [ ] 0.4.0 and 0.4.1 stop reading GitHub's comparison at 1 MB, and then they don't offer the update. So `curl -s https://api.github.com/repos/n1ji/honeycomb/compare/v0.4.0...vX.Y.Z | wc -c` has to stay under 1,000,000. Versions after 0.4.1 don't have this limit.
+- [ ] After publishing: `cargo test every_release -- --ignored` in `src-tauri` finds the new version from every older one (add the previous release to its list).
 - [ ] After publishing: in the previous version, the bulb lights up and **Install and restart** brings it to this version, with the library intact.

@@ -6,6 +6,8 @@ and uses it as the GitHub release notes.
 
 ## Unreleased
 
+- The update bulb finds new versions after a big release too. It used to say "GitHub sent an answer Honeycomb couldn't read" and never offered the update. If you're on 0.3.0 or older, that's what happens to you now, so please download the new version by hand this once.
+
 ## 0.4.1, 2026-12-31
 
 - Happy New Year! This version comes with a small gift: a **New Year** theme, dark green with golden fireworks behind your music. They go off when you switch to it, when Honeycomb starts, and at midnight on New Year's Eve (unless animations are turned off on your computer). Honeycomb asks once if you'd like to try it (until 14 January), and you can switch to it or back any time in Settings → Appearance.

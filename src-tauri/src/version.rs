@@ -169,8 +169,18 @@ fn check_release() -> Status {
     check_release_for(GITHUB, COMMIT)
 }
 
+/// Whether release `tag` ("v0.4.1") has a higher number than `version`.
+fn newer(tag: &str, version: &str) -> bool {
+    let parts = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+    matches!((parts(tag), parts(version)), (Some(a), Some(b)) if a > b)
+}
+
 /// `github` is "owner/name"; `commit` is this build's commit (or any ref).
 fn check_release_for(github: &str, commit: &str) -> Status {
+    check_release_at(&format!("https://api.github.com/repos/{github}"), github, commit)
+}
+
+fn check_release_at(api: &str, github: &str, commit: &str) -> Status {
     let mut s = blank("release");
     s.local = commit.to_string();
     if commit.is_empty() {
@@ -178,7 +188,6 @@ fn check_release_for(github: &str, commit: &str) -> Status {
         return s;
     }
     let agent = agent();
-    let api = format!("https://api.github.com/repos/{github}");
     let releases: Vec<Release> = match agent.get(&format!("{api}/releases?per_page=10")).call() {
         Ok(r) => match crate::net::read_json(r, crate::net::GITHUB_MAX) {
             Ok(v) => v,
@@ -213,18 +222,17 @@ fn check_release_for(github: &str, commit: &str) -> Status {
     if let Some(a) = latest.assets.iter().find(|a| a.name == "latest.json" && a.browser_download_url.starts_with(&downloads)) {
         s.update_url = a.browser_download_url.clone();
     }
-    let cmp: Compare = match agent.get(&format!("{api}/compare/{commit}...{}", latest.tag_name)).call() {
-        Ok(r) => match crate::net::read_json(r, crate::net::GITHUB_MAX) {
-            Ok(c) => c,
-            Err(_) => {
-                s.message = "GitHub sent an answer Honeycomb couldn't read.".into();
-                return s;
-            }
-        },
-        Err(_) => {
+    let name = latest.name.filter(|n| !n.is_empty()).unwrap_or(latest.tag_name.clone());
+    // Page 2 has the counts without the text of every changed file, which is megabytes after a big release.
+    let cmp = agent.get(&format!("{api}/compare/{commit}...{}?per_page=1&page=2", latest.tag_name)).call().ok();
+    let Some(cmp) = cmp.and_then(|r| crate::net::read_json::<Compare>(r, crate::net::GITHUB_MAX).ok()) else {
+        if newer(&latest.tag_name, env!("CARGO_PKG_VERSION")) {
+            s.state = "behind";
+            s.message = format!("{name} is available.");
+        } else {
             s.message = "Couldn't compare this build with the newest release.".into();
-            return s;
         }
+        return s;
     };
     s.behind = cmp.ahead_by;
     s.ahead = cmp.behind_by;
@@ -232,7 +240,6 @@ fn check_release_for(github: &str, commit: &str) -> Status {
         (0, _) => "upToDate",
         _ => "behind",
     };
-    let name = latest.name.filter(|n| !n.is_empty()).unwrap_or(latest.tag_name);
     s.message = if s.state == "upToDate" {
         "You're on the latest release.".into()
     } else {
@@ -309,6 +316,47 @@ pub fn status(refresh: bool) -> Status {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
+    /// Answers like GitHub with one release, v99.0.0. A comparison is `counts`
+    /// on its second page and too big to read otherwise.
+    fn github(counts: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).lines().next().unwrap_or_default().to_string();
+                let body = if line.contains("/releases") {
+                    r#"[{"tag_name":"v99.0.0","name":"Big one","html_url":"https://github.com/o/r/releases/tag/v99.0.0","draft":false}]"#.into()
+                } else if line.contains("/compare/abc...v99.0.0?") && line.contains("page=2") {
+                    counts.to_string()
+                } else {
+                    format!("\"{}\"", "x".repeat(crate::net::GITHUB_MAX as usize))
+                };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_big_release_is_still_offered() {
+        let s = super::check_release_at(&github(r#"{"ahead_by":79,"behind_by":0}"#), "o/r", "abc");
+        assert_eq!((s.state, s.behind), ("behind", 79), "{}", s.message);
+        // Even when the comparison can't be read at all.
+        let s = super::check_release_at(&github("oops"), "o/r", "abc");
+        assert_eq!((s.state, s.message.as_str()), ("behind", "Big one is available."));
+        assert!(s.url.ends_with("/v99.0.0"));
+    }
+
+    #[test]
+    fn version_numbers_compare() {
+        assert!(super::newer("v0.4.1", "0.3.0") && super::newer("v0.10.0", "0.9.9"));
+        assert!(!super::newer("v0.4.1", "0.4.1") && !super::newer("v0.4.1", "0.5.0") && !super::newer("nightly", "0.4.1"));
+    }
+
     /// Needs network and this checkout: cargo test version -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -338,13 +386,15 @@ mod tests {
         assert!(old.behind > 100);
     }
 
-    /// This repo while it's private: GitHub answers 404, which must read as a
-    /// plain "unknown", not an error.
+    /// Needs network. Every release has to find the newest one; add each new
+    /// release here: cargo test every_release -- --ignored --nocapture
     #[test]
     #[ignore]
-    fn release_check_on_this_repo() {
-        let s = super::check_release();
-        println!("{s:?}");
-        assert_eq!(s.source, "release");
+    fn every_release_finds_the_newest() {
+        for old in ["v0.1.1", "v0.2.0", "v0.3.0", "v0.4.0"] {
+            let s = super::check_release_for(super::GITHUB, old);
+            println!("{old}: {}", s.message);
+            assert!(s.state == "behind" && s.behind > 0 && s.update_url.ends_with("/latest.json"), "{old}: {s:?}");
+        }
     }
 }
