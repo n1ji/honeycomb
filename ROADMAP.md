@@ -19,12 +19,12 @@ October went faster than planned: most of Months 1–4 is already built. Every i
 
 | Mark | Meaning |
 | --- | --- |
-| 🚀 | **Live:** in a published release (newest: 0.4.0, 2026-12-27), so people who download Honeycomb have it |
+| 🚀 | **Live:** in a published release (newest: 0.4.1, 2026-12-31), so people who download Honeycomb have it |
 | 🔧 | **On dev:** done and pushed to `dev`, waiting for the next release (listed under "Unreleased" in `CHANGELOG.md`) |
 | 🟡 | Partly done, or done but not tested yet (the note says which, and whether it's live) |
 | (none) | Not started |
 
-To check yourself: `git log --oneline v0.4.0..origin/dev` lists what's on dev but not released, and `git log --oneline origin/dev..dev` lists local commits that aren't pushed yet.
+To check yourself: `git log --oneline v0.4.1..origin/dev` lists what's on dev but not released, and `git log --oneline origin/dev..dev` lists local commits that aren't pushed yet.
 
 **Next up (picked 2026-10-31; 1 and 2 shipped in 0.2.0, the rest is aimed at 0.3)**
 
