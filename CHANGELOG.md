@@ -6,7 +6,7 @@ and uses it as the GitHub release notes.
 
 ## Unreleased
 
-- On Linux, another program on your computer can't cut Honeycomb off from media keys and your saved logins anymore (RUSTSEC-2026-0724, the known issue in 0.4.0).
+- On Linux, another program on your computer can't cut Honeycomb off from media keys and your saved logins anymore, or make it use up your memory. That's the known issue in 0.4.0 (RUSTSEC-2026-0724) and two more that were found right after it (RUSTSEC-2026-0740 and RUSTSEC-2026-0741).
 
 ## 0.4.0, 2026-12-27
 

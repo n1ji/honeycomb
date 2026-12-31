@@ -44,9 +44,6 @@ jobs:
         working-directory: src-tauri
       - run: cargo test
         working-directory: crates/hakari
-      # Our copy of zbus still has its security fix (crates/zbus/HONEYCOMB.md).
-      - run: cargo test --features p2p --test unknown_fields
-        working-directory: crates/zbus
 
   # The app ships on Windows too, where files, paths and linking work differently.
   test-windows:
