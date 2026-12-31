@@ -55,6 +55,7 @@ export async function serverRows(refresh: () => Promise<void>): Promise<HTMLElem
       h(
         "div",
         { class: "row" },
+        s.error ? button("Sign in again…", () => openAddServer(() => run(refresh), s)) : null,
         button("Sync", () => run(() => sync(s, refresh))),
         button("Disconnect", () => run(async () => (await disconnect(s)) && (await refresh()))),
       ),
@@ -115,12 +116,12 @@ async function disconnect(s: Server): Promise<boolean> {
   return true;
 }
 
-/** The "Add a server…" dialog; `onAdded` runs once one was added. */
-export function openAddServer(onAdded: () => void) {
-  const m = modal("Add a server");
+/** The "Add a server…" dialog; `onAdded` runs once one was added. `again`: sign in to this one again instead. */
+export function openAddServer(onAdded: () => void, again?: Server) {
+  const m = modal(again ? "Sign in again" : "Add a server");
   const field = (label: string, input: HTMLInputElement) => h("label", { class: "field" }, h("span", {}, label), input);
-  const url = h("input", { class: "input", type: "text", placeholder: "music.example.com or 192.168.1.10:4533" });
-  const user = h("input", { class: "input", type: "text", autocomplete: "username" });
+  const url = h("input", { class: "input", type: "text", placeholder: "music.example.com or 192.168.1.10:4533", value: again?.url, disabled: !!again });
+  const user = h("input", { class: "input", type: "text", autocomplete: "username", value: again?.username, disabled: !!again });
   const pass = h("input", { class: "input", type: "password", autocomplete: "current-password" });
   let certPath = "";
   const certPass = h("input", { class: "input", type: "password", autocomplete: "off", placeholder: "Certificate password" });
@@ -136,9 +137,12 @@ export function openAddServer(onAdded: () => void) {
     }),
   ), certName), certPass);
   certPass.hidden = true;
-  const status = h("p", { class: "muted" }, "Navidrome and other Subsonic or OpenSubsonic servers. Honeycomb mirrors the song list, streams the music and keeps nothing else unless you make it available offline. The password goes in the system keychain.");
+  const about = again
+    ? "Your songs, ratings, plays and playlists stay as they are."
+    : "Navidrome and other Subsonic or OpenSubsonic servers. Honeycomb mirrors the song list, streams the music and keeps nothing else unless you make it available offline.";
+  const status = h("p", { class: "muted" }, `${about} The password goes in the system keychain.`);
   const add = button(
-    "Add",
+    again ? "Sign in" : "Add",
     () =>
       run(async () => {
         if (!url.value.trim()) return url.focus();
@@ -148,9 +152,9 @@ export function openAddServer(onAdded: () => void) {
         try {
           await api.serverAdd(url.value.trim(), user.value.trim(), pass.value, certPath, certPass.value);
           m.close();
-          toast("Server added. Syncing its library…");
+          toast(again ? "Signed in. Syncing your library…" : "Server added. Syncing its library…");
           onAdded();
-          if (scrobblingOn()) {
+          if (!again && scrobblingOn()) {
             await message(
               "Honeycomb's scrobbling plugin is on. If this server also sends your plays to Last.fm or ListenBrainz, every song you play from it will be counted twice.\n\n" +
                 "Pick one to do the scrobbling: turn it off in the server's settings, or turn off Honeycomb's plugin in Settings → Plugins.",
@@ -168,7 +172,7 @@ export function openAddServer(onAdded: () => void) {
   pass.addEventListener("keydown", (e) => e.key === "Enter" && add.click());
   m.body.append(field("Address", url), field("Username", user), field("Password", pass), certField, status);
   m.footer.append(button("Cancel", () => m.close()), add);
-  url.focus();
+  (again ? pass : url).focus();
 }
 
 /** How servers' music plays (`serverStream`), is kept offline (`serverOffline`) and syncs the queue (`queueSync`). */

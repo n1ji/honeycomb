@@ -674,7 +674,7 @@ fn salt() -> String {
     (0..12).map(|_| format!("{:x}", rng.gen_range(0..16u8))).collect()
 }
 
-fn token(password: &str, salt: &str) -> String {
+pub(crate) fn token(password: &str, salt: &str) -> String {
     use md5::{Digest, Md5};
     Md5::digest(format!("{password}{salt}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -891,9 +891,9 @@ pub(crate) mod tests {
         assert_eq!(info.extensions, ["songLyrics", "apiKeyAuthentication"]);
     }
 
-    #[test]
-    fn client_certificates_load_from_p12() {
-        let dir = std::env::temp_dir().join(format!("hc-p12-{}", std::process::id()));
+    /// A .p12 file with the password "pw". None without openssl.
+    pub fn test_p12(name: &str) -> Option<Vec<u8>> {
+        let dir = std::env::temp_dir().join(format!("hc-p12-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sh = format!(
             "cd '{}' && openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 1 -subj /CN=test 2>/dev/null && openssl pkcs12 -export -inkey k.pem -in c.pem -out t.p12 -passout pass:pw 2>/dev/null",
@@ -903,14 +903,20 @@ pub(crate) mod tests {
         let made = std::process::Command::new("sh").args(["-c", &sh]).env("MSYS_NO_PATHCONV", "1").status();
         if !made.map(|s| s.success()).unwrap_or(false) {
             eprintln!("no openssl here, skipping");
-            return;
+            return None;
         }
         let p12 = std::fs::read(dir.join("t.p12")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(p12)
+    }
+
+    #[test]
+    fn client_certificates_load_from_p12() {
+        let Some(p12) = test_p12("load") else { return };
         let c = Client::new("127.0.0.1:1", "u", Auth::Password("p".into()));
         assert!(c.clone().with_identity(&p12, "pw").is_ok());
         let e = c.with_identity(&p12, "wrong").unwrap_err().to_string();
         assert!(e.contains("wrong password"), "{e}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

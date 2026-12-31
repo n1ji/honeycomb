@@ -1758,6 +1758,10 @@ input[type="radio"] {
   border-color: var(--accent);
 }
 
+.input:disabled {
+  color: var(--muted);
+}
+
 .input.short {
   width: 80px;
 }

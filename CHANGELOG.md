@@ -7,6 +7,7 @@ and uses it as the GitHub release notes.
 ## Unreleased
 
 - Happy New Year! This version comes with a small gift: a **New Year** theme, dark green with golden fireworks behind your music. Honeycomb asks once if you'd like to try it (until 14 January), and you can switch to it or back any time in Settings → Appearance.
+- You can sign in to your music server again without starting over. If your computer lost the login (resetting your Windows password does that) or you changed the password on the server, there's a **Sign in again…** button in Settings → Library now. Your songs, history and playlists stay. Before, you had to disconnect the server, and that took all of it out of your library.
 - On Linux, another program on your computer can't cut Honeycomb off from media keys and your saved logins anymore, or make it use up your memory. That's the known issue in 0.4.0 (RUSTSEC-2026-0724) and two more that were found right after it (RUSTSEC-2026-0740 and RUSTSEC-2026-0741).
 
 ## 0.4.0, 2026-12-27

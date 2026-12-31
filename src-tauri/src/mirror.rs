@@ -124,6 +124,23 @@ fn secret_key(id: i64) -> String {
     format!("secret.server.{id}.password")
 }
 
+fn cert_file(id: i64) -> Option<PathBuf> {
+    Some(CTX.get()?.data_dir.join("certs").join(format!("{id}.p12")))
+}
+
+/// The client certificate saved for a server, and its password.
+fn saved_cert(conn: &Connection, id: i64) -> Option<(Vec<u8>, String)> {
+    let p12 = fs::read(cert_file(id)?).ok()?;
+    Some((p12, secrets::get(conn, &cert_key(id)).unwrap_or_default()))
+}
+
+fn forget_cert(conn: &Connection, id: i64) {
+    let _ = secrets::delete(conn, &cert_key(id));
+    if let Some(f) = cert_file(id) {
+        let _ = fs::remove_file(f);
+    }
+}
+
 pub fn client(conn: &Connection, id: i64) -> Result<Client> {
     if let Some(c) = CTX.get().and_then(|x| x.clients.lock().ok()?.get(&id).cloned()) {
         return Ok(c);
@@ -134,17 +151,14 @@ pub fn client(conn: &Connection, id: i64) -> Result<Client> {
         })
         .optional()?
         .ok_or_else(|| anyhow!("no such server"))?;
-    let secret = secrets::get(conn, &secret_key(id)).ok_or_else(|| anyhow!("The password for {url} isn't in the keychain any more"))?;
+    let secret = secrets::get(conn, &secret_key(id)).ok_or_else(|| anyhow!("The password for {url} isn't in the keychain any more. Sign in again in Settings → Library."))?;
     let mut c = Client::new(&url, &user, if auth == "apikey" { Auth::ApiKey(secret) } else { Auth::Password(secret) });
     let has = |ext| extensions.split(',').any(|e| e.trim() == ext);
     c.form_post = has("formPost");
     c.song_lyrics = has("songLyrics");
     c.index_based_queue = has("indexBasedQueue");
-    if let Some(x) = CTX.get() {
-        if let Ok(p12) = fs::read(x.data_dir.join("certs").join(format!("{id}.p12"))) {
-            let pw = secrets::get(conn, &cert_key(id)).unwrap_or_default();
-            c = c.with_identity(&p12, &pw)?;
-        }
+    if let Some((p12, pw)) = saved_cert(conn, id) {
+        c = c.with_identity(&p12, &pw)?;
     }
     if let Some(x) = CTX.get() {
         x.clients.lock().unwrap_or_else(|e| e.into_inner()).insert(id, c.clone());
@@ -208,7 +222,17 @@ pub fn add_source(conn: &Connection, url: &str, username: &str, password: &str) 
 }
 
 /// `cert` is a client certificate: the .p12 file's bytes and its password.
+/// A server that's already there only gets the new login and keeps its songs:
+/// that's how people sign in again after the keychain lost the old one.
 pub fn add_source_with(conn: &Connection, url: &str, username: &str, password: &str, cert: Option<(&[u8], &str)>) -> Result<i64> {
+    let blank = Client::new(url, username, Auth::Password(String::new()));
+    let known: Option<i64> = conn
+        .query_row("SELECT id FROM sources WHERE url = ?1 AND username = ?2", params![blank.base, username], |r| r.get(0))
+        .optional()?;
+    // No certificate picked: the one from last time, unless its password is gone too.
+    let saved = known.filter(|_| cert.is_none()).and_then(|id| saved_cert(conn, id));
+    let locked = saved.as_ref().is_some_and(|(p12, pw)| blank.with_identity(p12, pw).is_err());
+    let cert = cert.or(saved.as_ref().filter(|_| !locked).map(|(p12, pw)| (p12.as_slice(), pw.as_str())));
     let make = |auth: Auth| -> Result<Client> {
         let c = Client::new(url, username, auth);
         match cert {
@@ -224,29 +248,29 @@ pub fn add_source_with(conn: &Connection, url: &str, username: &str, password: &
             let keyed = make(Auth::ApiKey(password.into()))?;
             match keyed.ping() {
                 Ok(info) if info.extensions.iter().any(|e| e == "apiKeyAuthentication") => (keyed, info),
-                _ => (probe, first?),
+                _ => (probe, first.map_err(|e| if locked { anyhow!("{e}. This server had a client certificate: choose it again too.") } else { e })?),
             }
         }
     };
     let host = client.base.split("://").nth(1).unwrap_or(&client.base).to_string();
-    let exists: Option<i64> = conn
-        .query_row("SELECT id FROM sources WHERE url = ?1 AND username = ?2", params![client.base, username], |r| r.get(0))
-        .optional()?;
-    if exists.is_some() {
-        bail!("{host} is already in your library");
-    }
     let auth = if matches!(client.auth, Auth::ApiKey(_)) { "apikey" } else { "password" };
+    let extensions = info.extensions.join(",");
     let mut chars = info.kind.chars();
     let name = match chars.next() {
         None => host.clone(),
         Some(c) => format!("{}{} on {host}", c.to_uppercase(), chars.as_str()),
     };
-    conn.execute(
-        "INSERT INTO sources (name, url, username, auth, server, version, extensions) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![name, client.base, username, auth, info.kind, info.version, info.extensions.join(",")],
-    )?;
-    let id = conn.last_insert_rowid();
-    let saved = (|| -> Result<()> {
+    let id = match known {
+        Some(id) => id,
+        None => {
+            conn.execute(
+                "INSERT INTO sources (name, url, username, auth, server, version, extensions) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![name, client.base, username, auth, info.kind, info.version, extensions],
+            )?;
+            conn.last_insert_rowid()
+        }
+    };
+    let stored = (|| -> Result<()> {
         secrets::set(conn, &secret_key(id), password).map_err(|e| anyhow!(e))?;
         if let Some((p12, pw)) = cert {
             let dir = ctx()?.data_dir.join("certs");
@@ -256,10 +280,22 @@ pub fn add_source_with(conn: &Connection, url: &str, username: &str, password: &
         }
         Ok(())
     })();
-    if let Err(e) = saved {
-        conn.execute("DELETE FROM sources WHERE id = ?1", [id])?;
-        let _ = secrets::delete(conn, &secret_key(id));
+    if let Err(e) = stored {
+        if known.is_none() {
+            conn.execute("DELETE FROM sources WHERE id = ?1", [id])?;
+            let _ = secrets::delete(conn, &secret_key(id));
+        }
         bail!(e);
+    }
+    if known.is_some() {
+        if cert.is_none() {
+            forget_cert(conn, id);
+        }
+        conn.execute(
+            "UPDATE sources SET auth = ?2, server = ?3, version = ?4, extensions = ?5, error = NULL WHERE id = ?1",
+            params![id, auth, info.kind, info.version, extensions],
+        )?;
+        forget_client(id);
     }
     Ok(id)
 }
@@ -329,11 +365,8 @@ pub fn remove_source(conn: &mut Connection, id: i64, keep: Option<&Path>) -> Res
     tx.execute("DELETE FROM sources WHERE id = ?1", [id])?;
     tx.commit()?;
     let _ = secrets::delete(conn, &secret_key(id));
-    let _ = secrets::delete(conn, &cert_key(id));
+    forget_cert(conn, id);
     forget_client(id);
-    if let Some(x) = CTX.get() {
-        let _ = fs::remove_file(x.data_dir.join("certs").join(format!("{id}.p12")));
-    }
     if let Ok(c) = ctx() {
         let _ = fs::remove_dir_all(c.data_dir.join("offline").join(id.to_string()));
         let prefix = format!("{id}-");
@@ -1537,7 +1570,7 @@ pub fn local_file(conn: &Connection, track: &Track) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subsonic::tests::{fake, fake_requests, ok};
+    use crate::subsonic::tests::{fake, fake_requests, ok, test_p12, Handler};
     use std::sync::Arc;
 
     /// Tests that talk to a fake server share the cached client for source 1.
@@ -1564,6 +1597,14 @@ mod tests {
             cover_art: Some(format!("mf-{id}")),
             ..Default::default()
         }
+    }
+
+    /// Only lets in people with this password.
+    fn door(password: &'static str) -> Handler {
+        Arc::new(move |_, q| match q.get("s").is_some_and(|s| q["t"][0] == crate::subsonic::token(password, &s[0])) {
+            true => (200, ok("")),
+            false => (200, r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#.into()),
+        })
     }
 
     fn pulled(songs: Vec<Song>) -> Pulled {
@@ -1905,6 +1946,57 @@ mod tests {
         let log = log.lock().unwrap();
         let (ep, q) = log.last().unwrap();
         assert_eq!((ep.as_str(), q["format"][0].as_str(), q["maxBitRate"][0].as_str()), ("stream", "opus", "128"));
+    }
+
+    #[test]
+    fn signing_in_again_keeps_everything() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = library();
+        let (url, _) = fake(door("new"));
+        conn.execute("UPDATE sources SET url = ?1, error = 'lost' WHERE id = 1", [&url]).unwrap();
+        forget_client(1);
+        apply(&mut conn, 1, &pulled(vec![song("a", "One", "Al")]), 0).unwrap();
+        let a = track(&conn, "a").unwrap().id;
+        queue_love(&conn, &[a], true).unwrap();
+        assert!(client(&conn, 1).unwrap_err().to_string().contains("Sign in again"));
+
+        assert!(add_source(&conn, &url, "u", "old").is_err());
+        assert!(client(&conn, 1).is_err(), "a wrong password isn't saved");
+
+        assert_eq!(add_source(&conn, &format!("{url}/"), "u", "new").unwrap(), 1);
+        client(&conn, 1).unwrap().ping().unwrap();
+        assert_eq!(track(&conn, "a").unwrap().id, a);
+        let s = sources(&conn).unwrap();
+        assert_eq!((s.len(), s[0].name.as_str(), &s[0].error, s[0].waiting), (1, "Test", &None, 1));
+
+        assert_ne!(add_source(&conn, &url, "ann", "new").unwrap(), 1, "someone else on that server is a server of their own");
+    }
+
+    #[test]
+    fn signing_in_again_minds_the_certificate() {
+        let _one_at_a_time = SERVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p12) = test_p12("again") else { return };
+        let conn = library();
+        let dir = std::env::temp_dir().join(format!("hc-certs-{}", std::process::id()));
+        init(&dir.join("library.db"), &dir);
+        let (url, _) = fake(door("pw"));
+        conn.execute("UPDATE sources SET url = ?1 WHERE id = 1", [&url]).unwrap();
+        forget_client(1);
+        let file = cert_file(1).unwrap();
+
+        assert_eq!(add_source_with(&conn, &url, "u", "pw", Some((&p12, "pw"))).unwrap(), 1);
+        add_source(&conn, &url, "u", "pw").unwrap();
+        assert!(file.exists(), "it's kept without being picked again");
+        client(&conn, 1).unwrap();
+
+        // The keychain lost its password as well.
+        secrets::delete(&conn, &cert_key(1)).unwrap();
+        let e = add_source(&conn, &url, "u", "wrong").unwrap_err().to_string();
+        assert!(e.contains("choose it again"), "{e}");
+        assert!(file.exists());
+        add_source(&conn, &url, "u", "pw").unwrap();
+        assert!(!file.exists(), "the server let us in without it");
+        client(&conn, 1).unwrap();
     }
 
     #[test]
