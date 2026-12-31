@@ -6,6 +6,7 @@ import { store } from "./store";
 import { $, modKey, toast } from "./util";
 import { playPause, run } from "./ui/actions";
 import { mountBrowser, mountToolbar } from "./ui/browser";
+import { mountFireworks } from "./ui/fireworks";
 import { mountNowPlaying, mountPlayerBar } from "./ui/playerbar";
 import { applyLayout, mountSplitters } from "./ui/layout";
 import { mountListening } from "./ui/listen";
@@ -167,6 +168,7 @@ async function main() {
   if (needsSetup()) void openSetup();
   else if (!folders.length && store.tracks.size === 0) openSettings();
   else offerNewYear();
+  mountFireworks();
 
   window.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement;

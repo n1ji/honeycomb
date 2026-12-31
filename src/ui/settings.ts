@@ -5,6 +5,7 @@ import { fmtDate, h, toast } from "../util";
 import { run } from "./actions";
 import { button, modal } from "./dialogs";
 import { openColumnsCustomizer, openPlayerBarCustomizer, setLayoutSetting } from "./customize";
+import { fireworks } from "./fireworks";
 import { openImporter } from "./importer";
 import { Mode, mode, setMode } from "./mode";
 import { pluginsSection } from "./pluginsettings";
@@ -47,6 +48,7 @@ function themeColor(cssVar: string): string {
 export async function setSetting(key: string, value: string) {
   store.settings[key] = value;
   applyTheme();
+  if (key === "theme") fireworks();
   store.emit("settings");
   await api.setSetting(key, value);
 }

@@ -148,6 +148,25 @@ textarea {
 :root[data-theme="newyear"] body,
 #gift {
   background: var(--bg) url("./newyear.svg") center / cover no-repeat;
+  isolation: isolate; /* keeps #fireworks above this picture */
+}
+
+#fireworks {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+#fireworks > g > use {
+  animation: burst 1.9s calc(var(--at) + 0.5s) cubic-bezier(0.08, 0.7, 0.2, 1) backwards;
+}
+
+#fireworks > g > :first-child {
+  animation: rocket 0.55s var(--at) cubic-bezier(0.2, 0.6, 0.4, 1);
 }
 
 /* ---------- layout ---------- */
@@ -2386,6 +2405,18 @@ input[type="color"]::-webkit-color-swatch {
 
 @keyframes pop-in {
   from { opacity: 0; transform: scale(0.96); }
+}
+
+@keyframes rocket {
+  0% { opacity: 0; transform: translate(0, 130px) scale(1, 5); }
+  15%, 85% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate(0, 0); }
+}
+
+@keyframes burst {
+  0% { opacity: 0; transform: scale(0.05); }
+  8% { opacity: 1; }
+  40% { opacity: 0.95; }
 }
 
 @keyframes step-in {
