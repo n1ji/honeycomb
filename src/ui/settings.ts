@@ -44,7 +44,7 @@ function themeColor(cssVar: string): string {
   return "#" + m.slice(0, 3).map((n) => Math.round(Number(n)).toString(16).padStart(2, "0")).join("");
 }
 
-async function setSetting(key: string, value: string) {
+export async function setSetting(key: string, value: string) {
   store.settings[key] = value;
   applyTheme();
   store.emit("settings");
@@ -571,6 +571,7 @@ export async function openSettings() {
     ["dark", "Dark"],
     ["light", "Light"],
     ["midnight", "Midnight"],
+    ["newyear", "New Year"],
   ]) {
     theme.append(h("option", { value: k, selected: (store.settings.theme || "system") === k }, label));
   }

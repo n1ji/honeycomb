@@ -46,6 +46,22 @@
   color-scheme: dark;
 }
 
+:root[data-theme="newyear"],
+#gift {
+  --bg: #0b1512;
+  --panel: #10201b;
+  --panel-2: #172b25;
+  --text: #efe9da;
+  --muted: #96a89e;
+  --border: #21392f;
+  --mark-empty: #3b5a4d;
+  --row-alt: rgba(255, 255, 255, 0.02);
+  --hover: rgba(255, 255, 255, 0.055);
+  --shadow: rgba(0, 0, 0, 0.6);
+  --input-bg: #08100d;
+  color-scheme: dark;
+}
+
 @media (prefers-color-scheme: light) {
   :root[data-theme="system"] {
     --bg: #f3f3f5;
@@ -127,6 +143,11 @@ textarea {
 
 .muted {
   color: var(--muted);
+}
+
+:root[data-theme="newyear"] body,
+#gift {
+  background: var(--bg) url("./newyear.svg") center / cover no-repeat;
 }
 
 /* ---------- layout ---------- */
@@ -2180,6 +2201,23 @@ input[type="color"]::-webkit-color-swatch {
   border-color: #e03131;
 }
 
+/* Wears the theme it offers. */
+#gift {
+  position: fixed;
+  right: 16px;
+  bottom: 96px;
+  z-index: 20;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px var(--shadow);
+  color: var(--text);
+}
+
+#gift p {
+  margin: 4px 0 12px;
+}
+
 /* ---------- narrow windows ---------- */
 
 @media (max-width: 1050px) {
@@ -2233,7 +2271,7 @@ input[type="color"]::-webkit-color-swatch {
   background-color: var(--muted);
 }
 
-[data-playerbar="top"] #toast {
+[data-playerbar="top"] :is(#toast, #gift) {
   bottom: 24px;
 }
 

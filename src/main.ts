@@ -10,6 +10,7 @@ import { mountNowPlaying, mountPlayerBar } from "./ui/playerbar";
 import { applyLayout, mountSplitters } from "./ui/layout";
 import { mountListening } from "./ui/listen";
 import { applyMode, mode, toggleMode } from "./ui/mode";
+import { offerNewYear } from "./ui/newyear";
 import { checkRemoteQueue, mountRemoteQueueFocus } from "./ui/queueoffer";
 import { tellMissing } from "./ui/servers";
 import { applyTheme, openSettings } from "./ui/settings";
@@ -165,6 +166,7 @@ async function main() {
   if (folders.length) api.rescan();
   if (needsSetup()) void openSetup();
   else if (!folders.length && store.tracks.size === 0) openSettings();
+  else offerNewYear();
 
   window.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement;

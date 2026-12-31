@@ -49,7 +49,7 @@
 - [Plugins](docs/plugins.md), each in its own sandbox.
 
 **Make it yours**
-- Dark, Light and Midnight themes, your own colors, and panels, columns and buttons you can move or hide.
+- Dark, Light, Midnight and New Year themes, your own colors, and panels, columns and buttons you can move or hide.
 
 What's coming next is on the [roadmap](ROADMAP.md).
 
